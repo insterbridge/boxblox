@@ -38,6 +38,7 @@ final class ButtonObserver implements Window.Callback {
     private android.view.View root;
     private boolean keyboardForced;
     private final BackKeyTracker backKey = new BackKeyTracker();
+    private final KeyGestureTracker f1Key = new KeyGestureTracker();
 
     /** Delayed capture samples; cancelled or labelled ended when the gesture ends. */
     private long sampleStartMs;
@@ -70,6 +71,32 @@ final class ButtonObserver implements Window.Callback {
 
         static boolean shouldDismiss(int action, boolean canceled) {
             return action == KeyEvent.ACTION_UP && !canceled;
+        }
+
+        void reset() {
+            consuming = false;
+        }
+    }
+
+    /** Consume a full DOWN..UP key gesture when DOWN was handled by the wrapper. */
+    static final class KeyGestureTracker {
+        private boolean consuming;
+        private long downTime;
+
+        boolean recordDown(long eventDownTime, boolean handled) {
+            consuming = handled;
+            downTime = eventDownTime;
+            return handled;
+        }
+
+        boolean consumeFollowUp(int action, long eventDownTime) {
+            if (!consuming || downTime != eventDownTime) {
+                return false;
+            }
+            if (action == KeyEvent.ACTION_UP) {
+                consuming = false;
+            }
+            return true;
         }
 
         void reset() {
@@ -156,6 +183,7 @@ final class ButtonObserver implements Window.Callback {
 
     private void reset(String reason) {
         backKey.reset();
+        f1Key.reset();
         if (controller != null) {
             controller.cancel(reason, true);
         } else {
@@ -201,7 +229,9 @@ final class ButtonObserver implements Window.Callback {
     }
 
     private static boolean isMouseButtonEvent(MotionEvent event) {
-        if (event == null || !event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+        if (event == null
+                || (!event.isFromSource(InputDevice.SOURCE_MOUSE)
+                && !event.isFromSource(InputDevice.SOURCE_TOUCHPAD))) {
             return false;
         }
         int action = event.getActionMasked();
@@ -307,13 +337,15 @@ final class ButtonObserver implements Window.Callback {
         // F1 releases wrapper right-drag capture and native tracking, never
         // engine-owned shift lock. Consumed only when it did something, so the
         // key still reaches the game otherwise.
-        if (event.getKeyCode() == UNLOCK_KEY
-                && event.getAction() == KeyEvent.ACTION_DOWN
-                && event.getRepeatCount() == 0) {
-            boolean handled = controller != null
-                    ? controller.onF1()
-                    : releaseNativeLock("f1");
-            if (handled) {
+        if (event.getKeyCode() == UNLOCK_KEY) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                boolean handled = controller != null
+                        ? controller.onF1()
+                        : releaseNativeLock("f1");
+                if (f1Key.recordDown(event.getDownTime(), handled)) {
+                    return true;
+                }
+            } else if (f1Key.consumeFollowUp(event.getAction(), event.getDownTime())) {
                 return true;
             }
         }

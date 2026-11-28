@@ -53,6 +53,9 @@ public final class MainActivity extends Activity {
     /** Identifies one restart independently of any state Android restores. */
     private static final String EXTRA_RELAUNCH_TOKEN = "boxblox.relaunch_token";
     private static String consumedRelaunchToken;
+    /** Guards failed-prepare recovery so a permanent startup error restarts at most once. */
+    private static final String EXTRA_RETRY_AFTER_FAILURE = "boxblox.retry_after_failure";
+    private boolean retriedAfterFailure;
 
     private static final String KEY_RELAUNCH_TOKEN = "boxblox.consumed_relaunch";
     private static final String KEY_LAUNCH_PENDING = "boxblox.launch_pending";
@@ -116,6 +119,7 @@ public final class MainActivity extends Activity {
             if (token == null) {
                 token = "legacy";
             }
+            retriedAfterFailure = getIntent().getBooleanExtra(EXTRA_RETRY_AFTER_FAILURE, false);
             if (!token.equals(relaunchToken) && !token.equals(consumedRelaunchToken)) {
                 launchPending = true;
             }
@@ -123,6 +127,7 @@ public final class MainActivity extends Activity {
             consumedRelaunchToken = token;
             getIntent().removeExtra(EXTRA_LAUNCH_ON_START);
             getIntent().removeExtra(EXTRA_RELAUNCH_TOKEN);
+            getIntent().removeExtra(EXTRA_RETRY_AFTER_FAILURE);
         }
     }
 
@@ -865,13 +870,21 @@ public final class MainActivity extends Activity {
             // preparing assets, writing settings, or starting session watchers:
             // the new process will perform that work once for the new session.
             RobloxStore.Build loaded = WrapperApplication.get().getBuild();
+            boolean recoverFailedPrepare = WrapperApplication.get().prepareFailed()
+                    && !retriedAfterFailure;
             if (WrapperApplication.get().engineWasUsed()
+                    || recoverFailedPrepare
                     || (selected != null && loaded != null
                             && !selected.getSha256().equals(loaded.getSha256()))) {
-                Diag.set("restarting the process for a clean engine");
+                Diag.set(recoverFailedPrepare
+                        ? "restarting the process to recover from a failed startup"
+                        : "restarting the process for a clean engine");
                 Intent restart = new Intent(this, MainActivity.class);
                 restart.putExtra(EXTRA_LAUNCH_ON_START, true);
                 restart.putExtra(EXTRA_RELAUNCH_TOKEN, java.util.UUID.randomUUID().toString());
+                if (recoverFailedPrepare) {
+                    restart.putExtra(EXTRA_RETRY_AFTER_FAILURE, true);
+                }
                 restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
                 startActivity(restart);
                 Runtime.getRuntime().exit(0);

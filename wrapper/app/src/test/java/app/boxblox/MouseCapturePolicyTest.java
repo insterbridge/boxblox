@@ -258,4 +258,26 @@ public class MouseCapturePolicyTest {
         // The later grant is the thing that has to be released.
         assertEquals(MouseCapturePolicy.Action.RELEASE, policy.onCaptureChanged(true));
     }
+
+    @Test
+    public void abortedRequestAllowsRetryWithoutReleasingUnrelatedCapture() {
+        MouseCapturePolicy policy = pressed(GESTURE_ONE);
+
+        assertEquals(MouseCapturePolicy.Action.REQUEST, policy.reconcile(2));
+        assertTrue(policy.requestInFlight());
+
+        policy.onRequestFailed();
+        assertFalse(policy.requestInFlight());
+        assertTrue(policy.needsReconciliation());
+
+        // Next frame retries instead of wedging the gesture.
+        assertEquals(MouseCapturePolicy.Action.REQUEST, policy.reconcile(2));
+        assertTrue(policy.requestInFlight());
+
+        // Aborting again leaves no stale releaseOnGrant for unrelated engine capture.
+        policy.onRequestFailed();
+        assertEquals(MouseCapturePolicy.Action.NONE, policy.secondaryUp(GESTURE_ONE));
+        assertEquals(MouseCapturePolicy.Action.NONE, policy.onCaptureChanged(true));
+        assertTrue(policy.captureConfirmed());
+    }
 }

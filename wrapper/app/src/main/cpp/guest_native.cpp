@@ -44,44 +44,77 @@ namespace {
 // MouseBehavior is one int32 inside the engine's WindowInputState. The engine's
 // JNI getter reads it as `field == 1` (LockCenter) and returns that boolean.
 //
-// Values and offsets recovered from the device's own 2.745.1142 build,
-// sha256 3d3dc6e8... They are per build: the fingerprints below are checked
-// before any fixed-offset dereference, so a different build disables the
+// Each profile is selected only by the instruction fingerprints below, never
+// by an imported Roblox version. A different or changed build disables the
 // enhancement instead of touching an unknown address.
 //
 // The read is value-only. No saved MouseBehavior value, no writable field
 // pointer and no MouseBehavior write path exists anywhere in this file. (The
 // unrelated JNI_OnLoad neutralization below still patches engine code, as
 // before.)
-constexpr std::uintptr_t kAccessorThunk = 0x1F52DE8;  // mov w0,#4 ; b accessor
-constexpr std::uint32_t kAccessorWords[] = {0x52800080u, 0x14000001u};
-constexpr std::uintptr_t kGetterThisMove = 0x555F998;  // mov x19,x0
-constexpr std::uint32_t kGetterThisMoveInsn = 0xAA0003F3u;
-constexpr std::uintptr_t kGetterEnterLockArg = 0x555F99C;  // add x0,x0,#0x50
-constexpr std::uint32_t kGetterEnterLockArgInsn = 0x91014000u;
-constexpr std::uintptr_t kGetterEnterLockCall = 0x555F9A0;  // bl lockEnterThunk
-constexpr std::uint32_t kGetterEnterLockCallInsn = 0x972AF448u;
-constexpr std::uintptr_t kGetterPointerLoad = 0x555F9A4;  // ldr x8,[x19,#0x10A8]
-constexpr std::uint32_t kGetterPointerLoadInsn = 0xF9485668u;
-constexpr std::uintptr_t kGetterExitLockArg = 0x555F9A8;  // add x0,x19,#0x50
-constexpr std::uint32_t kGetterExitLockArgInsn = 0x91014260u;
-constexpr std::uintptr_t kGetterFieldLoad = 0x555F9AC;  // ldr w8,[x8,#0x88]
-constexpr std::uint32_t kGetterFieldLoadInsn = 0xB9408908u;
-constexpr std::uintptr_t kGetterExitLockCall = 0x555F9B8;  // bl lockExitThunk
-constexpr std::uint32_t kGetterExitLockCallInsn = 0x972C1514u;
+struct NativeProfile {
+    const char* build;
+    const char* readyLabel;
+    const char* disabledLabel;
+    std::uintptr_t accessorThunk;
+    std::uint32_t accessorWords[2];
+    std::uintptr_t getterThisMove;
+    std::uint32_t getterThisMoveInsn;
+    std::uintptr_t getterEnterLockArg;
+    std::uint32_t getterEnterLockArgInsn;
+    std::uintptr_t getterEnterLockCall;
+    std::uint32_t getterEnterLockCallInsn;
+    std::uintptr_t getterPointerLoad;
+    std::uint32_t getterPointerLoadInsn;
+    std::uintptr_t getterExitLockArg;
+    std::uint32_t getterExitLockArgInsn;
+    std::uintptr_t getterFieldLoad;
+    std::uint32_t getterFieldLoadInsn;
+    std::uintptr_t getterExitLockCall;
+    std::uint32_t getterExitLockCallInsn;
+    std::uintptr_t lockEnterThunk;
+    std::uint32_t lockEnterWords[4];
+    std::uintptr_t lockExitThunk;
+    std::uint32_t lockExitWords[4];
+    std::uintptr_t guardLockOffset;
+    std::uintptr_t windowInputStateOffset;
+    std::uintptr_t mouseBehaviorOffset;
+};
 
-// The getter brackets its two loads with calls to these two stripped helpers,
-// both with x0 = guard+0x50 and w1 = 1. See the synchronization finding below.
-constexpr std::uintptr_t kLockEnterThunk = 0x201CAC0;
-constexpr std::uint32_t kLockEnterWords[] = {
-        0xA9BF7BFDu, 0x910003FDu, 0x52800021u, 0x941BABA2u};
-constexpr std::uintptr_t kLockExitThunk = 0x2064E08;
-constexpr std::uint32_t kLockExitWords[] = {
-        0xA9BF7BFDu, 0x910003FDu, 0x52800021u, 0x941A8B12u};
-
-constexpr std::uintptr_t kGuardLockOffset = 0x50;
-constexpr std::uintptr_t kWindowInputStateOffset = 0x10A8;
-constexpr std::uintptr_t kMouseBehaviorOffset = 0x88;
+constexpr NativeProfile kNativeProfiles[] = {
+        {
+                "2.745.1142",
+                "ready (read-only; 2.745.1142)",
+                "ready (read-only; 2.745.1142; feature disabled)",
+                0x1F52DE8, {0x52800080u, 0x14000001u},
+                0x555F998, 0xAA0003F3u,   // mov x19,x0
+                0x555F99C, 0x91014000u,   // add x0,x0,#0x50
+                0x555F9A0, 0x972AF448u,   // bl lockEnterThunk
+                0x555F9A4, 0xF9485668u,   // ldr x8,[x19,#0x10A8]
+                0x555F9A8, 0x91014260u,   // add x0,x19,#0x50
+                0x555F9AC, 0xB9408908u,   // ldr w8,[x8,#0x88]
+                0x555F9B8, 0x972C1514u,   // bl lockExitThunk
+                0x201CAC0, {0xA9BF7BFDu, 0x910003FDu, 0x52800021u, 0x941BABA2u},
+                0x2064E08, {0xA9BF7BFDu, 0x910003FDu, 0x52800021u, 0x941A8B12u},
+                0x50, 0x10A8, 0x88,
+        },
+        {
+                "2.748.1527",
+                "ready (read-only; 2.748.1527)",
+                "ready (read-only; 2.748.1527; feature disabled)",
+                0x1FCE7E8, {0x52800080u, 0x14000001u},
+                0x5697EFC, 0xAA0003F3u,   // mov x19,x0
+                0x5697F00, 0x91014000u,   // add x0,x0,#0x50
+                0x5697F04, 0x97246550u,   // bl lockEnterThunk
+                0x5697F08, 0xF9497E68u,   // ldr x8,[x19,#0x12F8]
+                0x5697F0C, 0x91014260u,   // add x0,x19,#0x50
+                0x5697F10, 0xB9409108u,   // ldr w8,[x8,#0x90]
+                0x5697F1C, 0x97246575u,   // bl lockExitThunk
+                0x1FB1444, {0xA9BF7BFDu, 0x910003FDu, 0x52800021u, 0x94267919u},
+                0x1FB14F0, {0xA9BF7BFDu, 0x910003FDu, 0x52800021u, 0x94267930u},
+                0x50, 0x12F8, 0x90,
+        },
+};
 constexpr std::size_t kMaxEngineSegments = 12;
 
 // Synchronization finding, retained fixture .analysis/libroblox_2745.so
@@ -112,11 +145,15 @@ constexpr std::size_t kMaxEngineSegments = 12;
 // the same two plain loads. It does not claim a stronger memory ordering than
 // the engine getter itself uses.
 //
+// The 2.748.1527 profile uses corresponding verified accessor, getter and
+// helper instructions; its field offsets are retained in the table above.
+//
 // Host tests do not exercise this chain; they exercise the value-only state and
 // the segment boundary rule in mouse_lock_state.h.
 
 struct EngineLayout {
     std::uintptr_t base = 0;
+    const NativeProfile* profile = nullptr;
     boxblox::Segment segments[kMaxEngineSegments];
     std::size_t segmentCount = 0;
     bool found = false;
@@ -339,47 +376,70 @@ bool wordsMatch(std::uintptr_t address, const std::uint32_t* words, std::size_t 
     return true;
 }
 
-bool fixedLayoutValid(const EngineLayout& layout) {
+bool profileMatches(std::uintptr_t base, const NativeProfile& profile) {
+    return wordsMatch(base + profile.accessorThunk, profile.accessorWords, 2)
+            && load32(base + profile.getterThisMove) == profile.getterThisMoveInsn
+            && load32(base + profile.getterEnterLockArg) == profile.getterEnterLockArgInsn
+            && load32(base + profile.getterEnterLockCall) == profile.getterEnterLockCallInsn
+            && load32(base + profile.getterPointerLoad) == profile.getterPointerLoadInsn
+            && load32(base + profile.getterExitLockArg) == profile.getterExitLockArgInsn
+            && load32(base + profile.getterFieldLoad) == profile.getterFieldLoadInsn
+            && load32(base + profile.getterExitLockCall) == profile.getterExitLockCallInsn
+            && wordsMatch(base + profile.lockEnterThunk, profile.lockEnterWords, 4)
+            && wordsMatch(base + profile.lockExitThunk, profile.lockExitWords, 4);
+}
+
+const NativeProfile* matchingProfile(const EngineLayout& layout) {
     if (layout.base == 0 || layout.segmentCount == 0) {
-        return false;
+        return nullptr;
     }
-    const struct {
-        std::uintptr_t offset;
-        std::size_t bytes;
-    } ranges[] = {
-            {kAccessorThunk, sizeof(kAccessorWords)},
-            {kGetterThisMove, sizeof(std::uint32_t)},
-            {kGetterEnterLockArg, sizeof(std::uint32_t)},
-            {kGetterEnterLockCall, sizeof(std::uint32_t)},
-            {kGetterPointerLoad, sizeof(std::uint32_t)},
-            {kGetterExitLockArg, sizeof(std::uint32_t)},
-            {kGetterFieldLoad, sizeof(std::uint32_t)},
-            {kGetterExitLockCall, sizeof(std::uint32_t)},
-            {kLockEnterThunk, sizeof(kLockEnterWords)},
-            {kLockExitThunk, sizeof(kLockExitWords)},
-    };
-    for (const auto& range : ranges) {
-        if (range.offset > UINTPTR_MAX - layout.base) {
-            return false;
+    const NativeProfile* match = nullptr;
+    for (const NativeProfile& profile : kNativeProfiles) {
+        const std::uintptr_t offsets[] = {
+                profile.accessorThunk,
+                profile.getterThisMove,
+                profile.getterEnterLockArg,
+                profile.getterEnterLockCall,
+                profile.getterPointerLoad,
+                profile.getterExitLockArg,
+                profile.getterFieldLoad,
+                profile.getterExitLockCall,
+                profile.lockEnterThunk,
+                profile.lockExitThunk,
+        };
+        const std::size_t sizes[] = {
+                sizeof(profile.accessorWords),
+                sizeof(std::uint32_t), sizeof(std::uint32_t), sizeof(std::uint32_t),
+                sizeof(std::uint32_t), sizeof(std::uint32_t), sizeof(std::uint32_t),
+                sizeof(std::uint32_t),
+                sizeof(profile.lockEnterWords),
+                sizeof(profile.lockExitWords),
+        };
+        bool covered = true;
+        for (std::size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+            if (offsets[i] > UINTPTR_MAX - layout.base
+                    || !boxblox::segmentCovers(layout.segments, layout.segmentCount,
+                                               layout.base + offsets[i], sizes[i], true)) {
+                covered = false;
+                break;
+            }
         }
-        if (!boxblox::segmentCovers(layout.segments, layout.segmentCount,
-                                    layout.base + range.offset, range.bytes, true)) {
-            return false;
+        if (!covered) {
+            continue;
+        }
+        if (profileMatches(layout.base, profile)) {
+            if (match != nullptr) {
+                return nullptr;
+            }
+            match = &profile;
         }
     }
-    return wordsMatch(layout.base + kAccessorThunk, kAccessorWords,
-                      sizeof(kAccessorWords) / sizeof(kAccessorWords[0]))
-            && load32(layout.base + kGetterThisMove) == kGetterThisMoveInsn
-            && load32(layout.base + kGetterEnterLockArg) == kGetterEnterLockArgInsn
-            && load32(layout.base + kGetterEnterLockCall) == kGetterEnterLockCallInsn
-            && load32(layout.base + kGetterPointerLoad) == kGetterPointerLoadInsn
-            && load32(layout.base + kGetterExitLockArg) == kGetterExitLockArgInsn
-            && load32(layout.base + kGetterFieldLoad) == kGetterFieldLoadInsn
-            && load32(layout.base + kGetterExitLockCall) == kGetterExitLockCallInsn
-            && wordsMatch(layout.base + kLockEnterThunk, kLockEnterWords,
-                          sizeof(kLockEnterWords) / sizeof(kLockEnterWords[0]))
-            && wordsMatch(layout.base + kLockExitThunk, kLockExitWords,
-                          sizeof(kLockExitWords) / sizeof(kLockExitWords[0]));
+    return match;
+}
+
+bool fixedLayoutValid(const EngineLayout& layout) {
+    return layout.profile != nullptr
+            && matchingProfile(layout) == layout.profile;
 }
 
 int engineSegmentsCallback(struct dl_phdr_info* info, size_t, void* data) {
@@ -434,6 +494,7 @@ bool loadEngineLayout(void* handle) {
         traceLock("mouse state: engine load base mismatch");
         return false;
     }
+    layout.profile = matchingProfile(layout);
     if (!fixedLayoutValid(layout)) {
         g_mouse_state_result.store("fingerprint mismatch");
         traceLock("mouse state: engine fingerprint mismatch");
@@ -449,7 +510,7 @@ bool loadEngineLayout(void* handle) {
     }
     g_engine_supported.store(true, std::memory_order_release);
     g_mouse_state_result.store("ready (read-only)");
-    traceLock("mouse state: fingerprints verified, read-only");
+    traceLock("mouse state: fingerprints verified for %s, read-only", layout.profile->build);
     return true;
 }
 
@@ -521,7 +582,8 @@ bool mappedReadable(std::uintptr_t address, std::size_t span) {
  * when the build fingerprints do not match, when the accessor returns no guard,
  * when a fixed offset falls outside its executable segment, or when the raw
  * value is outside 0..2. The chain is re-derived from scratch on every call:
- * accessor thunk -> guard -> guard+0x10A8 (WindowInputState) -> +0x88 int32.
+ * accessor thunk -> guard -> WindowInputState pointer -> MouseBehavior int32
+ * at the offsets in the instruction-selected profile.
  * The two plain loads happen between the same two helper calls the engine's own
  * getter makes, with the same guard+0x50 and w1=1 arguments. The MouseBehavior
  * int32 itself is only read; the engine's own lock helpers are the sole code
@@ -552,35 +614,38 @@ int readEngineBehavior() {
         return boxblox::kMouseBehaviorUnavailable;
     }
 
-    auto accessor = reinterpret_cast<void* (*)(int)>(layout.base + kAccessorThunk);
+    const NativeProfile& profile = *layout.profile;
+    auto accessor = reinterpret_cast<void* (*)(int)>(layout.base + profile.accessorThunk);
     void* guard = accessor(4);
     const std::uintptr_t guardAddress = reinterpret_cast<std::uintptr_t>(guard);
     if (guard == nullptr
             || (guardAddress & 7u) != 0
-            || guardAddress > UINTPTR_MAX - kWindowInputStateOffset - sizeof(void*)
+            || guardAddress > UINTPTR_MAX - profile.windowInputStateOffset - sizeof(void*)
             || !boxblox::segmentCovers(layout.segments, layout.segmentCount,
                                        guardAddress,
-                                       kWindowInputStateOffset + sizeof(void*),
+                                       profile.windowInputStateOffset + sizeof(void*),
                                        false)) {
         return boxblox::kMouseBehaviorUnavailable;
     }
 
-    auto lockEnter = reinterpret_cast<void (*)(void*, int)>(layout.base + kLockEnterThunk);
-    auto lockExit = reinterpret_cast<void (*)(void*, int)>(layout.base + kLockExitThunk);
-    void* lockWord = reinterpret_cast<void*>(guardAddress + kGuardLockOffset);
+    auto lockEnter = reinterpret_cast<void (*)(void*, int)>(
+            layout.base + profile.lockEnterThunk);
+    auto lockExit = reinterpret_cast<void (*)(void*, int)>(
+            layout.base + profile.lockExitThunk);
+    void* lockWord = reinterpret_cast<void*>(guardAddress + profile.guardLockOffset);
     lockEnter(lockWord, 1);
     EngineReadLock held(lockExit, lockWord);
 
-    void* state = *reinterpret_cast<void* const*>(guardAddress + kWindowInputStateOffset);
+    void* state = *reinterpret_cast<void* const*>(
+            guardAddress + profile.windowInputStateOffset);
     const std::uintptr_t stateAddress = reinterpret_cast<std::uintptr_t>(state);
     int value = boxblox::kMouseBehaviorUnavailable;
     if (state != nullptr && (stateAddress & 7u) == 0
             && stateAddress >= 0x10000u
-            && stateAddress <= UINTPTR_MAX - kMouseBehaviorOffset - sizeof(int)
-            && mappedReadable(stateAddress,
-                              static_cast<std::size_t>(kMouseBehaviorOffset) + sizeof(int))) {
+            && stateAddress <= UINTPTR_MAX - profile.mouseBehaviorOffset - sizeof(int)
+            && mappedReadable(stateAddress + profile.mouseBehaviorOffset, sizeof(int))) {
         const int raw = *reinterpret_cast<const volatile int*>(
-                reinterpret_cast<const char*>(state) + kMouseBehaviorOffset);
+                reinterpret_cast<const char*>(state) + profile.mouseBehaviorOffset);
         value = boxblox::normalizeEngineBehavior(raw);
     }
     return value;
@@ -693,7 +758,7 @@ void JNICALL passMouseButton(JNIEnv* env, jclass inputInterface, jfloat x, jfloa
         if (releaseSummary.has_value()) {
             reportGestureEnd("button release", *releaseSummary);
             notifyMouseButton(false, releaseSummary->id);
-        } else {
+        } else if (g_lock_state.enhancementReady()) {
             traceLock("button release: no active gesture");
         }
     }
@@ -773,11 +838,16 @@ Java_app_boxblox_EngineBridge_setMouseLockEnabled(JNIEnv*, jclass, jboolean enab
     }
     g_lock_state.setEnabled(true);
     traceLock("feature enabled");
-    if (!g_layout_ready.load(std::memory_order_acquire)) {
-        ensureEngineLayout();
+    if (!ensureEngineLayout()) {
+        g_enhancement_ready.store(false, std::memory_order_release);
+        g_lock_state.setSupported(false);
+        traceLock("feature enable rejected: engine layout unsupported");
+        return;
     }
     if (g_enhancement_ready.load(std::memory_order_acquire)) {
-        g_mouse_state_result.store("ready (read-only)");
+        const char* label = g_layout.profile != nullptr
+                ? g_layout.profile->readyLabel : "ready (read-only)";
+        g_mouse_state_result.store(label);
         notifyEnabled(true);
     } else {
         traceLock("feature enable deferred: hooks not ready");
@@ -989,6 +1059,9 @@ Java_app_boxblox_EngineBridge_installMouseLockHook(JNIEnv* env, jclass, jclass i
         traceLock("installMouseLockHook failed: engine mouse state unsupported");
         return JNI_FALSE;
     }
+    if (g_layout.profile != nullptr) {
+        traceLock("mouse state: profile %s verified, read-only", g_layout.profile->build);
+    }
 
     void* handle = const_cast<void*>(g_engine_handle.load(std::memory_order_acquire));
     if (handle == nullptr) {
@@ -1072,17 +1145,21 @@ Java_app_boxblox_EngineBridge_installMouseLockHook(JNIEnv* env, jclass, jclass i
         g_getter_hook_installed.store(true, std::memory_order_release);
     }
 
-    g_enhancement_ready.store(true, std::memory_order_release);
     g_lock_state.setSupported(true);
     g_lock_state.setHookReady(true);
     g_lock_state.setEnabled(g_mouse_lock_enabled.load(std::memory_order_acquire));
+    g_enhancement_ready.store(true, std::memory_order_release);
     traceLock("installMouseLockHook: hooks installed; getter gated by value-only state");
 
     if (g_mouse_lock_enabled.load(std::memory_order_acquire)) {
-        g_mouse_state_result.store("ready (read-only)");
+        const char* label = g_layout.profile != nullptr
+                ? g_layout.profile->readyLabel : "ready (read-only)";
+        g_mouse_state_result.store(label);
         notifyEnabled(true);
     } else {
-        g_mouse_state_result.store("ready (read-only; feature disabled)");
+        const char* label = g_layout.profile != nullptr
+                ? g_layout.profile->disabledLabel : "ready (read-only; feature disabled)";
+        g_mouse_state_result.store(label);
     }
     return JNI_TRUE;
 }

@@ -28,13 +28,18 @@ import java.util.zip.ZipFile;
  * into app-private storage under a directory keyed by the archives' combined
  * content hash. Nothing here writes to an archive or repackages one.
  *
- * <p><b>Why more than one archive.</b> Roblox ships as a base APK plus an ABI
- * split, and the two halves carry different halves of the payload:
+ * <p><b>Why more than one archive.</b> Roblox ships as a base APK plus
+ * config splits. The reference build divides them like this:
  *
  * <pre>
  *   base APK      classes*.dex, assets/ (the engine's content), resources.arsc
- *   arm64 split   lib/arm64-v8a/libroblox.so (the engine), no assets at all
+ *   arm64 split   lib/arm64-v8a/libroblox.so (the engine)
  * </pre>
+ *
+ * That division is not guaranteed for every release: any verified member may
+ * also carry {@code assets/}, and those assets are visible only when the
+ * member itself is mounted. The store therefore keeps and mounts the whole
+ * verified set, base first, rather than assuming the base is self-contained.
  *
  * A wrapper that accepted only one of them would either have no engine or no
  * content. So the store takes the set, verifies every member, and unpacks
@@ -72,14 +77,14 @@ final class RobloxStore {
      * agnostic, and refusing to run a newer build would be worse than running
      * it with one input feature unavailable.
      */
-    static final String HOOKED_VERSION = "2.745.1142";
+    static final String HOOKED_VERSION = "2.748.1527";
 
     /** Roblox's own {@code Application}, whose onCreate does process-wide setup. */
     static final String APPLICATION_CLASS = "com.roblox.client.RobloxApplication";
 
     /** AGDK host: this is the activity that owns the surface and the engine. */
     static final String MAIN_GAME_ACTIVITY = "com.roblox.client.startup.MainGameActivity";
-    static final String SPLASH_ACTIVITY = "com.roblox.client.startup.ActivityStartupSplash";
+    static final String SPLASH_ACTIVITY = "com.roblox.client.startup.ActivitySplash";
 
     /** The native AGDK resolves from {@code android.app.lib_name}. */
     static final String REQUIRED_LIB = "libroblox.so";
@@ -328,6 +333,7 @@ final class RobloxStore {
         } catch (IOException e) {
             throw new Rejected("Could not delete " + build.getVersionName() + ": " + e.getMessage());
         }
+        deleteBuildCaches(build.getSha256());
         if (isSelected) {
             // Drop the selection so the next launch falls back to staged
             // archives instead of resolving to a directory that is gone.
@@ -335,6 +341,29 @@ final class RobloxStore {
                     .remove("selected").apply();
         }
         Diag.set("deleted build " + build.getVersionName() + " (" + build.getSha256() + ")");
+    }
+
+    /** Best-effort cleanup of per-build guest cache trees outside the build dir. */
+    private void deleteBuildCaches(String sha256) {
+        File[] roots = new File[]{
+                context.getCacheDir(),
+                context.getCodeCacheDir(),
+                context.getExternalCacheDir(),
+        };
+        for (File cacheRoot : roots) {
+            if (cacheRoot == null) {
+                continue;
+            }
+            File dir = new File(new File(cacheRoot, "guest"), sha256);
+            if (!dir.exists()) {
+                continue;
+            }
+            try {
+                BuildFiles.delete(dir);
+            } catch (IOException e) {
+                Diag.set("could not delete build cache " + dir + ": " + e.getMessage());
+            }
+        }
     }
 
     List<File> launchArchives() throws Rejected {
@@ -682,6 +711,10 @@ final class RobloxStore {
             this.dataDir = dataDir;
         }
 
+        /**
+         * Every verified member, in the order it was retained and unpacked.
+         * The base is not necessarily first; {@link #getApk()} finds it.
+         */
         List<File> getArchives() { return archives; }
 
         /** The archive the class loader reads dex from: the base, which has it. */

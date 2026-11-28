@@ -13,8 +13,9 @@ import org.junit.Test;
  * <p>Buttons are observed in the engine's own native stream
  * ({@code nativePassMouseButton}), so the Java callback deliberately has no
  * mouse state of its own and nothing to test there. What is pinned here:
- * events pass through with the engine's answer, and {@link ButtonObserver.BackKeyTracker}
- * keeps the keyboard-dismiss semantics.
+ * events pass through with the engine's answer, {@link ButtonObserver.BackKeyTracker}
+ * keeps the keyboard-dismiss semantics, and {@link ButtonObserver.KeyGestureTracker}
+ * consumes matching F1 follow-ups only when the press was handled.
  */
 public class ButtonObserverTest {
 
@@ -147,5 +148,28 @@ public class ButtonObserverTest {
         // The repeat belongs to the original gesture: it is consumed even
         // though the IME is no longer reported visible.
         assertTrue(tracker.consume(ACTION_DOWN, 1000, 2, false));
+    }
+
+    @Test
+    public void handledF1ConsumesMatchingRepeatsAndUpOnly() {
+        ButtonObserver.KeyGestureTracker tracker = new ButtonObserver.KeyGestureTracker();
+
+        assertTrue(tracker.recordDown(1000L, true));
+        assertTrue(tracker.consumeFollowUp(ACTION_DOWN, 1000L));
+        assertFalse(tracker.consumeFollowUp(ACTION_UP, 2000L));
+        assertTrue(tracker.consumeFollowUp(ACTION_UP, 1000L));
+        assertFalse(tracker.consumeFollowUp(ACTION_UP, 1000L));
+    }
+
+    @Test
+    public void unhandledF1ForwardsUpAndResetClearsTracking() {
+        ButtonObserver.KeyGestureTracker tracker = new ButtonObserver.KeyGestureTracker();
+
+        assertFalse(tracker.recordDown(1000L, false));
+        assertFalse(tracker.consumeFollowUp(ACTION_UP, 1000L));
+
+        assertTrue(tracker.recordDown(3000L, true));
+        tracker.reset();
+        assertFalse(tracker.consumeFollowUp(ACTION_UP, 3000L));
     }
 }

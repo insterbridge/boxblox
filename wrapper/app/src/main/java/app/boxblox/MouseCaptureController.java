@@ -80,6 +80,19 @@ final class MouseCaptureController implements EngineBridge.MouseLockTrace {
     }
 
     /**
+     * Re-attach this controller as the active native trace sink on activity
+     * resume (for example after a secondary guest activity closes) without
+     * resetting policy state.
+     */
+    void rebindTrace() {
+        try {
+            EngineBridge.setMouseLockTrace(this);
+        } catch (Throwable t) {
+            Diag.set("mouse capture: trace rebind unavailable: " + t);
+        }
+    }
+
+    /**
      * Whether this controller is bound to that activity's window.
      *
      * <p>A guest activity can be recreated (for example after a
@@ -347,13 +360,15 @@ final class MouseCaptureController implements EngineBridge.MouseLockTrace {
         }
         View target = captureTarget();
         if (target == null) {
+            policy.onRequestFailed();
             Diag.set("mouse capture: request skipped (no root view)");
             return;
         }
         if (target == root) {
             // Never capture on the decor: it would take the events the engine's
-            // own listener needs. The engine's generic listener can still
-            // request capture itself on the next movement.
+            // own listener needs. Clear requestInFlight so a later frame can
+            // retry once the engine's SurfaceView is attached.
+            policy.onRequestFailed();
             Diag.set("mouse capture: request skipped (no engine view identified)");
             return;
         }
@@ -364,6 +379,7 @@ final class MouseCaptureController implements EngineBridge.MouseLockTrace {
                     + " target=" + describe(target)
                     + " t=" + nowMs() + "ms " + focusIdentity());
         } catch (Throwable t) {
+            policy.onRequestFailed();
             Diag.set("mouse capture: request failed: " + t);
         }
     }
@@ -371,22 +387,39 @@ final class MouseCaptureController implements EngineBridge.MouseLockTrace {
     /**
      * The view that must own captured pointer events.
      *
-     * <p>Capture is per-view: requesting it on the decor would route captured
-     * events to the decor and starve the engine's own
-     * {@code setOnCapturedPointerListener}. The guest's focused input/scene
-     * view, or its AGDK content view, is the view the engine installed that
-     * listener on; text widgets are excluded, and the decor is only a last
-     * resort.
+     * <p>Capture is per-view: requesting it on the decor or a wrapper
+     * container would route captured events away from the engine's
+     * {@code SurfaceView} where {@code setOnCapturedPointerListener} is
+     * installed. Prefer a focused or attached {@code SurfaceView} under the
+     * content root, then a non-text focused view, then the content child, and
+     * never the decor view.
      */
     private View captureTarget() {
         if (root == null) {
             return null;
         }
+        View focused = null;
+        try {
+            focused = root.findFocus();
+        } catch (Throwable ignored) {
+            // Identity is diagnostic only.
+        }
+        if (focused instanceof android.view.SurfaceView) {
+            return focused;
+        }
         View content = null;
         try {
             content = root.findViewById(android.R.id.content);
         } catch (Throwable ignored) {
-            // Fall back to the focused/root view.
+            // Fall back to root/focused view.
+        }
+        android.view.SurfaceView surface = findSurfaceView(content != null ? content : root, 0);
+        if (surface != null) {
+            return surface;
+        }
+        if (focused != null && focused != root
+                && !(focused instanceof android.widget.TextView)) {
+            return focused;
         }
         View contentChild = content;
         if (content instanceof android.view.ViewGroup) {
@@ -395,22 +428,32 @@ final class MouseCaptureController implements EngineBridge.MouseLockTrace {
                 contentChild = group.getChildAt(0);
             }
         }
-        View focused = null;
-        try {
-            focused = root.findFocus();
-        } catch (Throwable ignored) {
-            // Identity is diagnostic only.
-        }
-        if (focused != null && focused != root
-                && !(focused instanceof android.widget.TextView)) {
-            // The game's own input view gets focus; TextViews (text boxes,
-            // buttons) are not the engine's captured-pointer listener target.
-            return focused;
-        }
         if (contentChild != null) {
             return contentChild;
         }
         return focused != null ? focused : root;
+    }
+
+    private static android.view.SurfaceView findSurfaceView(View node, int depth) {
+        if (node == null || depth > 8) {
+            return null;
+        }
+        if (node instanceof android.view.SurfaceView
+                && node.getVisibility() == View.VISIBLE
+                && node.isAttachedToWindow()) {
+            return (android.view.SurfaceView) node;
+        }
+        if (node instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) node;
+            int count = group.getChildCount();
+            for (int i = 0; i < count; i++) {
+                android.view.SurfaceView found = findSurfaceView(group.getChildAt(i), depth + 1);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private void releasePlatformCapture(String reason) {

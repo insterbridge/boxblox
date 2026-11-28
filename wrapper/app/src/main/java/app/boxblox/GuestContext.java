@@ -286,12 +286,165 @@ final class GuestContext extends ContextWrapper {
 
     @Override
     public File getCacheDir() {
-        return dir("cache");
+        // Android only recognises the app's own cacheDir as cache. Returning
+        // the build data directory here made every downloaded asset count as
+        // app data. Keep a per-build subtree so versions still do not mix.
+        return cacheDir(getBaseContext().getCacheDir(), "cache");
     }
 
     @Override
     public File getCodeCacheDir() {
-        return dir("code_cache");
+        return cacheDir(getBaseContext().getCodeCacheDir(), "code_cache");
+    }
+
+    @Override
+    public File getExternalCacheDir() {
+        File external = getBaseContext().getExternalCacheDir();
+        return external == null ? getCacheDir() : cacheDir(external, "external");
+    }
+
+    private File cacheDir(File base, String kind) {
+        File dir = new File(new File(base, "guest"), build.getSha256() + "/" + kind);
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        return dir;
+    }
+
+    /**
+     * Move a build's old cache out of its data directory, once.
+     *
+     * <p>Older wrapper versions returned {@code data/cache}; Android counted
+     * that as app data. The contents are still cache, so move the directory
+     * into the real cache tree instead of deleting it. A failure leaves the old
+     * directory in place and is reported; the redirect above keeps new writes
+     * out of the data directory either way.
+     */
+    static void migrateLegacyCache(Context base, RobloxStore.Build build) {
+        File legacy = new File(build.getDataDir(), "cache");
+        File target = new File(
+                new File(base.getCacheDir(), "guest/" + build.getSha256()), "cache");
+        migrateLegacyCacheDir(legacy, target);
+    }
+
+    /**
+     * Pure file migration helper for moving a build's legacy {@code data/cache}
+     * into the app's real cache tree without stranding it on an empty target or
+     * a non-atomic filesystem.
+     */
+    static void migrateLegacyCacheDir(File legacy, File target) {
+        if (legacy == null || target == null || !legacy.isDirectory()) {
+            return;
+        }
+        File parent = target.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            Diag.set("cache migration: could not create " + parent);
+            return;
+        }
+        if (target.exists()) {
+            if (!target.isDirectory()) {
+                Diag.set("cache migration: target is not a directory: " + target);
+                return;
+            }
+            String[] existing = target.list();
+            if (existing != null && existing.length == 0) {
+                // An empty directory created before migration should not strand
+                // the old cache inside app data.
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            } else {
+                mergeDirectoryContents(legacy, target);
+                return;
+            }
+        }
+        try {
+            try {
+                java.nio.file.Files.move(legacy.toPath(), target.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                java.nio.file.Files.move(legacy.toPath(), target.toPath());
+            }
+            Diag.set("cache migration: moved build cache to app cache");
+        } catch (java.io.IOException e) {
+            // Cross-mount fallback: move/copy entries and drop legacy once migrated.
+            if (target.mkdirs() || target.isDirectory()) {
+                mergeDirectoryContents(legacy, target);
+            } else {
+                Diag.set("cache migration failed: " + e);
+            }
+        } catch (Throwable t) {
+            Diag.set("cache migration failed: " + t);
+        }
+    }
+
+    private static void mergeDirectoryContents(File sourceDir, File destDir) {
+        File[] children = sourceDir.listFiles();
+        if (children == null) {
+            return;
+        }
+        boolean allMoved = true;
+        for (File child : children) {
+            File dest = new File(destDir, child.getName());
+            if (child.isDirectory()) {
+                if (!dest.exists()) {
+                    if (!moveOrCopyEntry(child, dest)) {
+                        allMoved = false;
+                    }
+                } else if (dest.isDirectory()) {
+                    mergeDirectoryContents(child, dest);
+                    if (child.exists()) {
+                        allMoved = false;
+                    }
+                } else {
+                    allMoved = false;
+                }
+            } else if (dest.exists()) {
+                // Keep the newer/existing target cache file and drop the stale legacy copy.
+                if (!child.delete()) {
+                    allMoved = false;
+                }
+            } else if (!moveOrCopyEntry(child, dest)) {
+                allMoved = false;
+            }
+        }
+        if (allMoved) {
+            //noinspection ResultOfMethodCallIgnored
+            sourceDir.delete();
+            Diag.set("cache migration: merged legacy build cache into app cache");
+        }
+    }
+
+    private static boolean moveOrCopyEntry(File source, File dest) {
+        try {
+            java.nio.file.Files.move(source.toPath(), dest.toPath());
+            return true;
+        } catch (java.io.IOException moveFailed) {
+            try {
+                copyRecursively(source, dest);
+                BuildFiles.delete(source);
+                return true;
+            } catch (java.io.IOException copyFailed) {
+                Diag.set("cache migration: could not migrate " + source.getName()
+                        + ": " + copyFailed.getMessage());
+                return false;
+            }
+        }
+    }
+
+    private static void copyRecursively(File source, File dest) throws java.io.IOException {
+        if (source.isDirectory()) {
+            if (!dest.isDirectory() && !dest.mkdirs()) {
+                throw new java.io.IOException("could not create " + dest);
+            }
+            File[] children = source.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    copyRecursively(child, new File(dest, child.getName()));
+                }
+            }
+            return;
+        }
+        java.nio.file.Files.copy(source.toPath(), dest.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 
     @Override
@@ -317,11 +470,6 @@ final class GuestContext extends ContextWrapper {
     public File[] getExternalFilesDirs(String type) {
         File one = getExternalFilesDir(type);
         return one == null ? null : new File[]{one};
-    }
-
-    @Override
-    public File getExternalCacheDir() {
-        return dir("external_cache");
     }
 
     private File dir(String name) {

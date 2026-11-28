@@ -147,6 +147,21 @@ final class MouseCapturePolicy {
     }
 
     /**
+     * Clear an in-flight request that was never delivered to Android (for
+     * example, when no target view was ready yet or the request threw). Unlike
+     * cancellation, this does not set {@code releaseOnGrant} because no
+     * platform request is outstanding, so the next frame can retry.
+     */
+    void onRequestFailed() {
+        if (!requestInFlight) {
+            return;
+        }
+        requestInFlight = false;
+        requestedGesture = NO_GESTURE;
+        reason = "capture request aborted";
+    }
+
+    /**
      * Confirmed platform capture transition, and the only source of gain/loss.
      *
      * <p>A grant with no wrapper request is engine-owned (for example shift

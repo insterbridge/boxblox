@@ -43,7 +43,9 @@ final class GuestInstrumentation extends Instrumentation {
     private static final String TAG = "RobloxWrapper";
 
     private final Instrumentation original;
-    private MouseCaptureController mouseCapture;
+    private static final String NATIVE_MAIN_ACTIVITY = "com.roblox.client.ActivityNativeMain";
+    private final java.util.IdentityHashMap<Activity, MouseCaptureController> mouseCaptures =
+            new java.util.IdentityHashMap<>();
 
     GuestInstrumentation(Instrumentation original) {
         this.original = original;
@@ -53,6 +55,16 @@ final class GuestInstrumentation extends Instrumentation {
     private static boolean isGuest(Activity activity) {
         String name = activity.getClass().getName();
         return name.startsWith(RobloxStore.ROBLOX_PACKAGE + ".");
+    }
+
+    /** Whether this guest activity hosts the native engine input surface. */
+    private static boolean isEngineActivity(Activity activity) {
+        if (activity == null) {
+            return false;
+        }
+        String name = activity.getClass().getName();
+        return RobloxStore.MAIN_GAME_ACTIVITY.equals(name)
+                || NATIVE_MAIN_ACTIVITY.equals(name);
     }
 
     /**
@@ -152,15 +164,17 @@ final class GuestInstrumentation extends Instrumentation {
             if (app != null) {
                 app.markEngineUsed();
             }
-            // The engine's JNI_OnLoad has now run, so its natives are
-            // registered and the wrapper can take the lock getter over.
-            try {
-                installEngineHooks(activity);
-            } catch (Throwable t) {
-                // Optional enhancement: never fail guest creation.
-                Diag.set("mouse capture unavailable: install aborted: " + t);
+            if (isEngineActivity(activity)) {
+                // The engine's JNI_OnLoad has now run, so its natives are
+                // registered and the wrapper can take the lock getter over.
+                try {
+                    installEngineHooks(activity);
+                } catch (Throwable t) {
+                    // Optional enhancement: never fail guest creation.
+                    Diag.set("mouse capture unavailable: install aborted: " + t);
+                }
+                installButtonObserver(activity);
             }
-            installButtonObserver(activity);
         }
     }
 
@@ -210,27 +224,30 @@ final class GuestInstrumentation extends Instrumentation {
             Diag.set("mouse capture: feature flag unavailable: " + t);
         }
 
-        if (mouseCapture != null && !mouseCapture.isFor(activity)) {
+        MouseCaptureController controller = mouseCaptures.get(activity);
+        if (controller != null && !controller.isFor(activity)) {
             // The guest window changed (activity recreation). Cancel the old
             // window's tracking before binding a controller to the new decor.
             try {
-                mouseCapture.cancel("activity changed", true);
+                controller.cancel("activity changed", true);
             } catch (Throwable t) {
                 Diag.set("mouse capture: old window cancel failed: " + t);
             }
-            mouseCapture = null;
+            mouseCaptures.remove(activity);
+            controller = null;
         }
-        if (mouseCapture == null) {
+        if (controller == null) {
             try {
-                mouseCapture = new MouseCaptureController(activity, enabled);
+                controller = new MouseCaptureController(activity, enabled);
+                mouseCaptures.put(activity, controller);
             } catch (Throwable t) {
                 Diag.set("mouse capture unavailable: controller creation failed: " + t);
             }
         }
-        if (mouseCapture != null) {
+        if (controller != null) {
             try {
                 // Before setMouseLockEnabled/installMouseLockHook, deliberately.
-                mouseCapture.installTrace();
+                controller.installTrace();
             } catch (Throwable t) {
                 Diag.set("mouse capture unavailable: trace install failed: " + t);
             }
@@ -280,6 +297,21 @@ final class GuestInstrumentation extends Instrumentation {
         }
     }
 
+    /**
+     * Exact behavior-backed descriptor of the guest session-config class.
+     *
+     * <p>The wrapper needs the class that exposes the User-Agent and tablet
+     * decision as static state after the guest Application has initialized.
+     * The obfuscated name changes between archives, so candidates are accepted
+     * only when every field and accessor has the exact expected shape:
+     * {@code String j; boolean k, l, m; String a1(); boolean r0(), s0(), t0()}.
+     * This is deliberately a fixed candidate list, not a scan of every class.
+     */
+    private static final String[] ENGINE_CONFIG_CANDIDATES = {
+            "bh.b1", // Current archive.
+            "sg.a1", // Retained older archive.
+    };
+
     private static String classifyMouseState(String state) {
         String normalized = state == null ? "" : state.toLowerCase(java.util.Locale.ROOT);
         if (normalized.contains("fingerprint")
@@ -309,7 +341,7 @@ final class GuestInstrumentation extends Instrumentation {
 
     @Override
     public void callActivityOnResume(Activity activity) {
-        if (isGuest(activity)) {
+        if (isEngineActivity(activity)) {
             boolean enabled = false;
             try {
                 enabled = new FlagStore(activity).getBool("wrapper.mouse_lock", false);
@@ -317,8 +349,15 @@ final class GuestInstrumentation extends Instrumentation {
             } catch (Throwable t) {
                 Diag.set("mouse capture: resume enable failed: " + t);
             }
-            if (mouseCapture != null) {
-                mouseCapture.onResume(enabled);
+            MouseCaptureController controller = mouseCaptures.get(activity);
+            if (controller != null && !controller.isFor(activity)) {
+                controller.cancel("activity changed", true);
+                controller = new MouseCaptureController(activity, enabled);
+                mouseCaptures.put(activity, controller);
+            }
+            if (controller != null) {
+                controller.rebindTrace();
+                controller.onResume(enabled);
             }
         }
         super.callActivityOnResume(activity);
@@ -326,12 +365,13 @@ final class GuestInstrumentation extends Instrumentation {
 
     @Override
     public void callActivityOnPause(Activity activity) {
-        if (isGuest(activity)) {
-            if (mouseCapture != null) {
+        if (isEngineActivity(activity)) {
+            MouseCaptureController controller = mouseCaptures.get(activity);
+            if (controller != null) {
                 // One cancel path: stops frames, cancels pending request
                 // tracking, releases actual capture, clears gesture state and
                 // releases native tracking.
-                mouseCapture.cancel("pause", true);
+                controller.cancel("pause", true);
             } else if (activity.getWindow() != null) {
                 releaseMouseCapture(activity.getWindow().getDecorView());
                 try {
@@ -342,6 +382,17 @@ final class GuestInstrumentation extends Instrumentation {
             }
         }
         super.callActivityOnPause(activity);
+    }
+
+    @Override
+    public void callActivityOnDestroy(Activity activity) {
+        if (isEngineActivity(activity)) {
+            MouseCaptureController controller = mouseCaptures.remove(activity);
+            if (controller != null) {
+                controller.cancel("destroy", true);
+            }
+        }
+        super.callActivityOnDestroy(activity);
     }
 
     /**
@@ -367,7 +418,7 @@ final class GuestInstrumentation extends Instrumentation {
             Diag.set("button observer skipped: no window callback");
             return;
         }
-        ButtonObserver observer = new ButtonObserver(current, mouseCapture);
+        ButtonObserver observer = new ButtonObserver(current, mouseCaptures.get(activity));
         window.setCallback(observer);
         observer.attachKeyboard(window.getDecorView());
         Diag.set("button observer installed");
@@ -412,13 +463,15 @@ final class GuestInstrumentation extends Instrumentation {
     /**
      * Record the identity the guest will hand the engine, before it is consumed.
      *
-     * <p>{@code MainGameActivity.E2} builds {@code InitParams} from statics on
-     * the guest's config class {@code sg.a1}: {@code j} is the User-Agent
-     * (composed from real display geometry and {@code Build.VERSION}, a path
-     * the PackageManager spoof never touches) and {@code k} is {@code isTablet}.
-     * Both are plain statics set once during the guest Application's init, so
-     * they are stable by the time any activity runs — which makes this the one
-     * place the wrapper can see, and later answer for, the whole identity.
+     * <p>The guest's {@code InitParams} construction reads statics on its
+     * session-config class: {@code j} is the User-Agent (composed from real
+     * display geometry and {@code Build.VERSION}, a path the PackageManager
+     * spoof never touches) and {@code k} is {@code isTablet}. Both are plain
+     * statics set once during the guest Application's init, so they are stable
+     * by the time any activity runs — which makes this the one place the
+     * wrapper can see, and later answer for, the whole identity. The class is
+     * resolved by its complete field/accessor contract rather than by a single
+     * obfuscated name.
      */
     private static void logEngineIdentity(Activity activity) {
         WrapperApplication app = WrapperApplication.get();
@@ -427,8 +480,13 @@ final class GuestInstrumentation extends Instrumentation {
             return;
         }
         try {
-            Class<?> config = Class.forName("sg.a1", true, loader);
-            StringBuilder line = new StringBuilder("engine identity:");
+            Class<?> config = resolveEngineConfig(loader);
+            if (config == null) {
+                Diag.set("engine identity unavailable: no config candidate matched");
+                return;
+            }
+            StringBuilder line = new StringBuilder("engine identity: config=")
+                    .append(config.getName());
             for (String field : new String[]{"j", "k", "l", "m"}) {
                 java.lang.reflect.Field f = config.getDeclaredField(field);
                 f.setAccessible(true);
@@ -444,12 +502,70 @@ final class GuestInstrumentation extends Instrumentation {
     }
 
     /**
+     * Resolve the first candidate matching the complete config contract.
+     *
+     * <p>Candidates are inspected without initialization so an unrelated class
+     * in a different archive cannot run initializers merely because its name was
+     * tried. Only the candidate that matches is initialized, after the guest
+     * Application has run, because its accessors read the state that
+     * initialization publishes. A candidate is refused unless every declared
+     * field and zero-argument accessor has the exact type and static shape
+     * expected by the identity code.
+     */
+    private static Class<?> resolveEngineConfig(ClassLoader loader) {
+        for (String name : ENGINE_CONFIG_CANDIDATES) {
+            try {
+                Class<?> candidate = Class.forName(name, false, loader);
+                if (matchesEngineConfig(candidate)) {
+                    return Class.forName(name, true, loader);
+                }
+                Diag.set("engine identity config rejected: " + name);
+            } catch (ClassNotFoundException ignored) {
+                // Try the next explicitly supported archive shape.
+            } catch (NoClassDefFoundError ignored) {
+                // The absent candidate may still leave a linkage marker.
+            }
+        }
+        return null;
+    }
+
+    private static boolean matchesEngineConfig(Class<?> candidate) {
+        try {
+            return staticField(candidate, "j", String.class)
+                    && staticField(candidate, "k", boolean.class)
+                    && staticField(candidate, "l", boolean.class)
+                    && staticField(candidate, "m", boolean.class)
+                    && staticAccessor(candidate, "a1", String.class)
+                    && staticAccessor(candidate, "r0", boolean.class)
+                    && staticAccessor(candidate, "s0", boolean.class)
+                    && staticAccessor(candidate, "t0", boolean.class);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean staticField(Class<?> type, String name, Class<?> fieldType)
+            throws NoSuchFieldException {
+        java.lang.reflect.Field field = type.getDeclaredField(name);
+        return field.getType() == fieldType
+                && java.lang.reflect.Modifier.isStatic(field.getModifiers());
+    }
+
+    private static boolean staticAccessor(Class<?> type, String name, Class<?> returnType)
+            throws NoSuchMethodException {
+        java.lang.reflect.Method method = type.getDeclaredMethod(name);
+        return method.getReturnType() == returnType
+                && java.lang.reflect.Modifier.isStatic(method.getModifiers());
+    }
+
+    /**
      * Answer the device-class question the playability gate reads, as a tablet.
      *
-     * <p>Measured, phone mode: the User-Agent cached in {@code sg.a1.j} carries
-     * the token {@code Phone Hybrid}, and {@code isTablet} is false — and
-     * Combat Initiation renders "not available on your device" while age-gated
-     * experiences render "Unlock", so the gate is device-class, not account.
+     * <p>Measured, phone mode: the User-Agent cached in the config's {@code j}
+     * field carries the token {@code Phone Hybrid}, and {@code isTablet} is
+     * false — and Combat Initiation renders "not available on your device"
+     * while age-gated experiences render "Unlock", so the gate is device-class,
+     * not account.
      * Sober plays the same APK with a desktop-sized screen, which is the
      * tablet arm of the same classification. The token and the flag are plain
      * statics on a guest class, read at {@code InitParams} construction, so

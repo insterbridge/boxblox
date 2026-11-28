@@ -5,7 +5,7 @@
 Three different versions matter, and they are not the same thing:
 
 - **Older Roblox APK:** older than some other available client release. Older by itself does not make an archive invalid to import.
-- **Wrapper reference target:** `RobloxStore.HOOKED_VERSION` is **2.745.1142**. This is the reference the native mouse hooks were written against, not a supported-version range and not a promise that every client build works end to end.
+- **Wrapper reference target:** `RobloxStore.HOOKED_VERSION` is **2.748.1527**. This is the reference the native mouse hooks were written against, not a supported-version range and not a promise that every client build works end to end.
 - **Roblox service minimum:** the client versions Roblox currently accepts for sign-in and joining. That is service policy, not a constant in this repo.
 
 **Service policy is unknown here.** This repository does not establish a current minimum version, cutoff, or exact server rejection. An imported build can pass local checks and still fail to sign in or join.
@@ -25,15 +25,46 @@ Both older and newer imports are allowed if they pass the actual checks:
 
 These checks decide whether an archive can be imported, not whether the client will run correctly or be accepted by Roblox services. See [RobloxStore][store] (`importInstalledRoblox`, `prepare`, `prepareSnapshot`, `ROBLOX_CERT_SHA256`, `ROBLOX_PACKAGE`, `ABI`, `REQUIRED_LIB`).
 
-On launch, a version name different from **2.745.1142** shows **“Untested Roblox version”**. That warning does not reject the build by itself: `MainActivity.onLaunch` warns and continues toward starting the guest. Other preparation or runtime failures can still stop launch. See [MainActivity][launcher] and [strings][strings].
+**Account and cache:** the signed-in account fields are carried between builds through the wrapper's own `files/account/` copy, so signing in or out on one build applies to the next one launched without letting an unseeded fresh build clobber a signed-in session. All other guest settings and game data remain per-build. Guest cache and code cache are written to the app's real cache directories under a per-build subtree (cleaned up when a build is deleted), so Android can trim them and does not count them as app data; an older build's `data/cache` is moved or merged there once.
 
-The mouse enhancement checks native signatures/layout fingerprints before using fixed offsets. If they do not match, it disables that enhancement instead of reading unknown offsets. That fallback does **not** mean the rest of the client is compatible.
+On launch, a version name different from **2.748.1527** shows **“Untested Roblox version”**. That warning does not reject the build by itself: `MainActivity.onLaunch` warns and continues toward starting the guest. Other preparation or runtime failures can still stop launch. See [MainActivity][launcher] and [strings][strings].
 
-Other assumptions can break independently: guest application/activity classes, `NativeInputInterface`, obfuscated listeners/button translation, reflected `sg.a1` fields, resources/theme, and loader behavior. See [GuestInstrumentation][instrumentation], [GuestContext][context], [GuestClassLoader][loader], and the mouse-capture implementation in this tree. Importing a different Roblox build does not upgrade the wrapper’s hooks; hooks ship with the wrapper.
+The mouse enhancement selects a layout only when exact native instruction fingerprints match. It supports 2.748.1527 and 2.745.1142; every other build keeps the safe fallback. For 2.748.1527, the matching base APK is SHA-256 `6674ca356ed366c3b30f03112c859422e22cb436c850a48a04b6598f35fad786` (version code **22294**), and its arm64 engine is SHA-256 `31716eafe9985ced8814c0133ccc6654c104fedb55de95102a38da616f065fbe`. The package and Roblox signing certificate match the previous reference. The base APK contains DEX and the arm64 engine; no additional split was needed for this artifact.
+
+Current-build checks: `NativeInputInterface` retains its getter/button/move signatures; `uk/f.y` still maps Android `getActionButton() - 1`, so the native secondary button remains 1. The generic/captured listener checks still request or release capture around `nativeGetMainWindowIsMouseLockedCenter`. The native getter is `0x29c3a74` and calls accessor `0x1fce7e8`, then getter `0x5697ef0`; it loads WindowInputState at guard offset `0x12f8` and MouseBehavior at state offset `0x90`, between the two engine synchronization helpers. The previous 2.745.1142 profile is preserved rather than overwritten.
+
+The identity config moved from `sg.a1` to `bh.b1`. Its `j` is the User-Agent, `k` is assigned from the tablet resource boolean, and `l`/`m` are the ChromeOS/leanback feature booleans. `a1()` returns `j`; `r0()` returns `k`. Java identity adjustments resolve only this complete signature (or the exact previous reference); a missing or changed shape reports failure rather than guessing fields.
+
+Other assumptions can break independently: guest application/activity classes, `NativeInputInterface`, obfuscated listeners/button translation, the resolved identity config fields, resources/theme, and loader behavior. See [GuestInstrumentation][instrumentation], [GuestContext][context], [GuestClassLoader][loader], and the mouse-capture implementation in this tree. Importing a different Roblox build does not upgrade the wrapper’s hooks; hooks ship with the wrapper.
+
+### Audio
+
+The guest owns FMOD initialization. The wrapper supplies the guest Application's context and resources, but does not call `org.fmod.FMOD.init(Context)` or `close()`. The reference client has its own init call sites. Adding a wrapper call can register the headset receiver before the guest registers it; `checkInit()` only tests whether a context was assigned, not whether playback started. [GuestLifecycle][lifecycle] forwards `JNIActivityLifecycleCallbacks` and `PlatformSystemDialogHandler.INSTANCE`, and `WrapperApplication` initializes `ProcessLifecycleOwner` on the real `Application` when its verified contract matches; any causal link to audio remains unproven on-device.
+
+Required engine loading and guest Application startup refuse launch on failure. Preparation is reusable only after successful completion (re-sending any updated flag overrides before the first guest activity starts); a failed cold-start attempt triggers at most one clean-process restart from **Launch** before surfacing the error.
+
+The guest AssetManager mounts the base APK first and all verified splits afterward, preserving the splits' retained order. A refused mount discards the incomplete manager and retains the existing logged host-resource fallback. Split asset access and guest-owned FMOD initialization still require Android playback validation; JVM checks alone cannot establish that an output route works.
+
+**Retained 2.745.1142 audio evidence:** at that investigation the phone used **2.745.1142**, version code **20136**. Its matching base APK (SHA-256 `fff6fcb4b29a8d4ecf294e249ec4dd473a0dcabae01ceb4c063466145742498a`) and arm64 engine (`3d3dc6e858676b2a1bdbde94d5a20c5ff4ff5e88d2ed066f683a7da76487b319`) confirm that `checkInit()` tests `gContext != null`, while `init(Context)` assigns the context and registers a receiver. A false `checkInit()` takes a different output-selection branch; it does **not** itself return error 28. The previous missing-context root-cause claim was not established.
+
+**Fresh device evidence:** after entering an experience, the raw engine log for the session started at `2026-11-15T05:51:04Z` recorded a new error at `06:12:46.741Z`, and the live settings screen showed `NoSound Driver`:
+
+```
+Error [FLog::FMOD] FMOD API error, FMOD_RESULT:28, functionname:System::init, functionparams:600, 131076, 0x0
+Error [FLog::Audio] FMOD initialization failed with error code 28!
+```
+
+`FMOD_RESULT:28` is `FMOD_ERR_INTERNAL`. This failure was recorded **with the old wrapper bootstrap** and lifecycle registration. Android had selected the HyperX USB headset for media; HDMI was also connected. On the same installed APK, a later speaker session opened and started an AAudio stream and playback was audible. These sessions do not isolate USB from DeX or establish the failing native operation. To compare builds or routes, use the same experience, set the route before a fresh launch, and distinguish Java initialization, stream start, and audible playback.
+
+Read the raw engine logs under the selected build's `files/appData/logs` and correlate their embedded timestamps with the launch being investigated. The removed background watcher copied old lines into `files/diag.txt` as `audio| …`, repeated overlapping lines, and stopped after 80 copied lines. The earlier repeated `04:47:51Z` error was replayed historical data, not two new failures. Existing `audio|` entries are not fresh runtime evidence. A missing audio line does not prove that no output was attempted.
+
+Native debugger attachment can stop all application threads. A failed debugger-client connection must be followed by prompt resume or detach; leaving the app stopped can cause an Android ANR. That debugger-induced hang must be investigated separately from the audio failure.
+
+[lifecycle]: ../wrapper/app/src/main/java/app/boxblox/GuestLifecycle.java
 
 ### Evidence limit
 
-The native fixture is **2.745.1142**, but the retained Java evidence is **2.743.1136**. Matching 2.745.1142 Java DEX was not available for that analysis, so Java button ordinals, listener routing, and capture-swallow behavior still need confirmation against the matching client. The current mouse design is not fully device-validated even at the reference version.
+The matching 2.748.1527 base DEX and native library were compared offline. Static instruction/layout agreement is not device proof: sign-in, home/join, Roblox service acceptance, desktop identity, and the full mouse matrix remain to be tested after installation. Audio investigation is paused separately; these checks do not validate audio behavior.
 
 ## Trying another build safely
 
@@ -44,7 +75,7 @@ The native fixture is **2.745.1142**, but the retained Java evidence is **2.743.
 4. Verify sign-in, the home screen, joining an experience, and the intended desktop/session identity. For mouse changes, test the full matrix: shift lock on/off, edge-crossing right-drag, stationary hold, repeated drags, menu/ESC/F1, and focus/pause transitions. Record visible behavior together with diagnostics, not just a capture-request message.
 5. Remove the previous build only after the new one passes the checks you care about. To roll back, select the preserved previous build and launch it again. Rollback is only useful if Roblox still accepts that client.
 
-Selection and restart are handled in [MainActivity][launcher] (`showImportChooser`, `selectBuild`, `onLaunch`). Shared app-level sign-in/data are **not** per-build rollback snapshots: selecting an older build does not undo shared data changes or restore an earlier session. Deleting a build removes its retained files and build-local data. See [RobloxStore][store] (`selectedBuild`, `select`, `delete`) and [GuestContext][context].
+Selection and restart are handled in [MainActivity][launcher] (`showImportChooser`, `selectBuild`, `onLaunch`). The account is shared across builds; other guest settings and game data are per-build, so selecting an older build does not restore that build's earlier settings or session. Deleting a build removes its retained files and build-local data but does not sign out the shared account. See [RobloxStore][store] (`selectedBuild`, `select`, `delete`) and [GuestContext][context].
 
 ## Maintainer checklist for a new hook reference
 

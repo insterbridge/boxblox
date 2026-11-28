@@ -35,6 +35,13 @@ public final class WrapperApplication extends Application {
     private boolean engineLoaded;
     private boolean overridesPreloaded;
     /**
+     * True only after every required startup step succeeded.
+     *
+     * <p>Partial startup is not retryable: natives may already be mapped.
+     * A failed attempt requires a fresh process before trying again.
+     */
+    private boolean ready;
+    /**
      * True once a guest activity has been created in this process.
      *
      * <p>The engine cannot serve a second session in the same process: its
@@ -46,10 +53,16 @@ public final class WrapperApplication extends Application {
     private boolean engineUsed;
     private ShadowPackageManager shadowPackageManager;
     private Resources archiveResources;
+    private GuestContext guestContext;
 
     /** Whether a guest session has already run in this process. */
     boolean engineWasUsed() {
         return engineUsed;
+    }
+
+    /** Whether a prior startup attempt failed after loading guest classes/natives. */
+    boolean prepareFailed() {
+        return !ready && guestLoader != null;
     }
 
     /**
@@ -91,10 +104,18 @@ public final class WrapperApplication extends Application {
     /**
      * Verify, unpack, load, and install a build.
      *
-     * Idempotent for the same archives: a second call with the same combined
-     * hash keeps the loader and the already-mapped engine.
+     * <p>Idempotent for the same archives only after it succeeded: a second call
+     * with the same combined hash keeps the loader and the already-mapped
+     * engine. A failed required step is not retried in this process.
      */
     synchronized RobloxStore.Build prepare(List<java.io.File> archives) throws RobloxStore.Rejected {
+        if (!ready && guestLoader != null) {
+            // Natives may be mapped and the guest may already have run. Repeating
+            // that setup in this process cannot be made safe.
+            throw new RobloxStore.Rejected(
+                    "The previous startup attempt failed after loading the guest; "
+                            + "restart the app before trying again (see diagnostics).");
+        }
         RobloxStore store = new RobloxStore(this);
         RobloxStore.Build prepared = store.prepare(archives);
         if (build != null && !build.getSha256().equals(prepared.getSha256())) {
@@ -107,11 +128,15 @@ public final class WrapperApplication extends Application {
         }
 
         installAssetFolders(prepared);
+        GuestContext.migrateLegacyCache(this, prepared);
+        AccountStore.sync(this, prepared);
         if (build != null && build.getSha256().equals(prepared.getSha256()) && guestLoader != null) {
-            // Nothing to do: the overrides were already handed to the guest when
-            // this build was prepared, and the engine reads them once. Re-sending
-            // here only duplicated the diagnostic on every second prepare()
-            // (measured: "supplied 3 overrides" twice per launch).
+            // Re-send overrides if the user edited or cleared flags in
+            // MainActivity after cold-start onCreate, before the first guest
+            // activity starts.
+            if (!engineUsed) {
+                preloadFlagOverrides();
+            }
             return build;
         }
 
@@ -122,23 +147,12 @@ public final class WrapperApplication extends Application {
                             + "the wrapper cannot start the guest (see logcat)");
         }
 
-        // The engine is NOT loaded here, deliberately.
-        //
-        // AGDK's GameActivity.onCreate calls System.loadLibrary("roblox"), and
-        // System.loadLibrary resolves through the loader of the class that
-        // calls it — GameActivity, which the archive's loader defines. That is
-        // also the loader the engine's JNI_OnLoad needs for its own FindClass
-        // lookups, so letting the guest load itself is the only arrangement in
-        // which both work. Loading it from libwrapper.so instead makes
-        // JNI_OnLoad resolve against the wrapper's dex and abort with
-        // ClassNotFoundException: ...NativeLocaleJavaInterface.
-        //
-        // What the wrapper owes that path is the library search directory,
-        // which ClassLoaderInstaller sets to this build's unpacked natives.
-
         build = prepared;
         guestLoader = loader;
         archiveResources = new ArchiveResources(prepared, getBaseContext().getResources()).open();
+        // The guest Application receives the archive's resources and assets.
+        guestContext = new GuestContext(getBaseContext(), prepared, archiveResources,
+                shadowPackageInfo(prepared));
 
         // AndroidX has to be brought up by hand.
         //
@@ -159,11 +173,24 @@ public final class WrapperApplication extends Application {
         // immediately (measured: UnsatisfiedLinkError initNative when the load
         // happened later, in the activity path).
         loadEngine(prepared, loader);
+        // The guest owns FMOD: it calls org.fmod.FMOD.init(context) itself from
+        // its own startup paths. Calling it here first would assign the context
+        // and register the headset receiver before the guest does, and init is
+        // not idempotent. See GuestContext for the context it receives instead.
+        // Roblox registers its own lifecycle-to-native bridge on its Application
+        // instance, which the platform never dispatches to here. See GuestLifecycle.
+        GuestLifecycle.install(this, loader);
         runGuestApplication(loader);
+        // Roblox's Application may initialize WorkManager itself, and its
+        // activity onResume requires it in every configuration. Doing this
+        // before the guest would make its own initialize call throw and abort
+        // the rest of the guest setup; doing it after avoids both outcomes.
+        ensureWorkManager(loader);
         // The activity factory has to be in place before the first activity is
         // created, which is why this is here and not in an activity.
         GuestInstrumentation.install(this);
         preloadFlagOverrides();
+        ready = true;
         Log.i(TAG, "prepared " + prepared);
         return build;
     }
@@ -290,23 +317,15 @@ public final class WrapperApplication extends Application {
         // has been extended with the archive (measured:
         // ClassNotFoundException androidx.startup.InitializationProvider).
         //
-        // WorkManager's own initializer is a plain static call, so it does not
-        // need any of that. It is what the guest's onResume actually requires:
-        // "WorkManager is not initialized properly" (measured).
-        // WorkManager's own initializer, called directly. It is an
-        // androidx.startup Initializer like the others, and unlike
-        // ProcessLifecycleInitializer it does not refuse a direct create().
-        try {
-            Class<?> type = Class.forName(
-                    "androidx.work.WorkManagerInitializer", true, loader);
-            java.lang.reflect.Method create = type.getMethod(
-                    "create", android.content.Context.class);
-            Object result = create.invoke(type.getDeclaredConstructor().newInstance(), this);
-            Diag.set("WorkManager initializer -> " + result);
-        } catch (Throwable t) {
-            Diag.set("WorkManager init failed: "
-                    + (t.getCause() == null ? t : t.getCause()));
-        }
+        // WorkManager is intentionally not initialized here. Roblox's
+        // Application.onCreate initializes it itself; doing it first makes that
+        // guest call throw "WorkManager is already initialized" and aborts the
+        // rest of the guest's setup. Let the guest own this exactly once.
+        // Initialize ProcessLifecycleOwner directly on this Application. The
+        // manifest initializer refuses lazy create(), so verify the exact
+        // LifecycleDispatcher and ProcessLifecycleOwner helper signatures first
+        // and invoke them before the guest Application registers observers.
+        initProcessLifecycle(loader);
         // The okhttp and profile-installer initializers are independent and safe
         // to call directly.
         for (String name : new String[]{
@@ -326,7 +345,91 @@ public final class WrapperApplication extends Application {
         }
     }
 
-    private void loadEngine(RobloxStore.Build build, ClassLoader loader) {
+    /**
+     * Bring up AndroidX's ProcessLifecycleOwner when its verified helper
+     * contract matches the loaded archive.
+     *
+     * <p>Without this, {@code JNIAppLifecycleNativeAdapter} and the guest's
+     * process-lifecycle observers stay permanently in {@code INITIALIZED}.
+     * Candidates are inspected without initialization and refused unless every
+     * static field and method signature matches.
+     */
+    private void initProcessLifecycle(ClassLoader loader) {
+        try {
+            Class<?> dispatcher = Class.forName("androidx.lifecycle.o", false, loader);
+            java.lang.reflect.Field dInstance = dispatcher.getDeclaredField("a");
+            java.lang.reflect.Field dFlag = dispatcher.getDeclaredField("b");
+            java.lang.reflect.Method dInit = dispatcher.getDeclaredMethod(
+                    "a", android.content.Context.class);
+            if (dInstance.getType() != dispatcher
+                    || dFlag.getType() != java.util.concurrent.atomic.AtomicBoolean.class
+                    || dInit.getReturnType() != void.class
+                    || !java.lang.reflect.Modifier.isStatic(dInit.getModifiers())) {
+                Diag.set("lifecycle: ProcessLifecycleOwner dispatcher contract mismatch");
+                return;
+            }
+
+            Class<?> owner = Class.forName("androidx.lifecycle.h0", false, loader);
+            Class<?> companion = Class.forName("androidx.lifecycle.h0$b", false, loader);
+            java.lang.reflect.Field oCompanion = owner.getDeclaredField("i");
+            java.lang.reflect.Field oSingleton = owner.getDeclaredField("j");
+            java.lang.reflect.Method cInit = companion.getDeclaredMethod(
+                    "b", android.content.Context.class);
+            if (oCompanion.getType() != companion
+                    || oSingleton.getType() != owner
+                    || !java.lang.reflect.Modifier.isStatic(oCompanion.getModifiers())
+                    || cInit.getReturnType() != void.class) {
+                Diag.set("lifecycle: ProcessLifecycleOwner owner contract mismatch");
+                return;
+            }
+
+            Class.forName("androidx.lifecycle.o", true, loader);
+            dInit.setAccessible(true);
+            dInit.invoke(null, this);
+
+            Class.forName("androidx.lifecycle.h0", true, loader);
+            oCompanion.setAccessible(true);
+            Object companionObj = oCompanion.get(null);
+            cInit.setAccessible(true);
+            cInit.invoke(companionObj, this);
+            Diag.set("lifecycle: ProcessLifecycleOwner initialized on WrapperApplication");
+        } catch (ClassNotFoundException e) {
+            Diag.set("lifecycle: ProcessLifecycleOwner helper unavailable for this archive");
+        } catch (Throwable t) {
+            Throwable cause = t.getCause() == null ? t : t.getCause();
+            Diag.set("lifecycle: ProcessLifecycleOwner init failed: " + cause);
+        }
+    }
+
+    /**
+     * Initialize WorkManager when the guest did not.
+     *
+     * <p>Roblox's activity onResume requires it, but the guest Application only
+     * initializes it on some flag paths. Called after the guest Application so
+     * an initialize made there is adopted instead of duplicated.
+     */
+    private void ensureWorkManager(ClassLoader loader) throws RobloxStore.Rejected {
+        try {
+            Class<?> type = Class.forName(
+                    "androidx.work.WorkManagerInitializer", true, loader);
+            java.lang.reflect.Method create = type.getMethod(
+                    "create", android.content.Context.class);
+            Object result = create.invoke(type.getDeclaredConstructor().newInstance(), this);
+            Diag.set("WorkManager initializer -> " + result);
+        } catch (Throwable t) {
+            Throwable cause = t.getCause() == null ? t : t.getCause();
+            if (String.valueOf(cause).contains("already initialized")) {
+                Diag.set("WorkManager already initialized by the guest");
+                return;
+            }
+            Diag.set("WorkManager init failed: " + cause);
+            throw new RobloxStore.Rejected(
+                    "WorkManager initialization failed: " + cause + " (see diagnostics)");
+        }
+    }
+
+    private void loadEngine(RobloxStore.Build build, ClassLoader loader)
+            throws RobloxStore.Rejected {
         if (engineLoaded) {
             return;
         }
@@ -345,6 +448,11 @@ public final class WrapperApplication extends Application {
             Diag.set("mouse capture enabled=" + mouseLock);
         } catch (Throwable t) {
             Diag.set("engine load failed: " + t);
+            // Required: every later step (guest Application, activities) assumes
+            // this library is mapped. Continuing would surface as an unrelated
+            // UnsatisfiedLinkError deep in the guest, so refuse the launch.
+            throw new RobloxStore.Rejected("Could not load the Roblox engine: " + t
+                    + " (see diagnostics)");
         } finally {
             thread.setContextClassLoader(previous);
         }
@@ -371,24 +479,10 @@ public final class WrapperApplication extends Application {
         if (libraries == null) {
             return;
         }
-        // The engine is never loaded from here — it is only sorted last.
-        //
-        // The ordering is forced by the guest: MainGameActivity.onCreate calls
-        // NativeSettingsInterface.nativeSetBaseUrl at dex line 65, which is
-        // before it delegates to GameActivity.onCreate at line 88 — and line 88
-        // is AGDK's System.loadLibrary("roblox"). So the *other* natives must
-        // already be registered when onCreate starts.
-        java.util.Arrays.sort(libraries, (a, b) -> {
-            boolean aEngine = a.getName().equals(RobloxStore.REQUIRED_LIB);
-            boolean bEngine = b.getName().equals(RobloxStore.REQUIRED_LIB);
-            return Boolean.compare(aEngine, bEngine);
-        });
+        java.util.Arrays.sort(libraries, java.util.Comparator.comparing(java.io.File::getName));
         int loaded = 0;
         for (java.io.File library : libraries) {
-            // The engine is skipped: the guest loads "roblox" by name itself
-            // (com.roblox.client.startup.a.t -> System.loadLibrary("roblox")),
-            // and a second entry keyed by this absolute path would run
-            // JNI_OnLoad twice, which aborts inside libroblox.so.
+            // loadEngine maps the engine once after dependency preloading.
             if (library.getName().equals(RobloxStore.REQUIRED_LIB)) {
                 continue;
             }
@@ -399,23 +493,23 @@ public final class WrapperApplication extends Application {
                 Diag.set("preload " + library.getName() + ": " + t.getMessage());
             }
         }
-        Diag.set("preloaded " + loaded + " guest libraries (engine last)");
-        // The engine is loaded by the guest (com.roblox.client.startup.a.t ->
-        // System.loadLibrary("roblox")), never here. Nothing else in this class
-        // may load it.
+        Diag.set("preloaded " + loaded + " guest dependency libraries");
     }
 
-    private void runGuestApplication(ClassLoader loader) {
+    private void runGuestApplication(ClassLoader loader) throws RobloxStore.Rejected {
         try {
             Class<?> type = Class.forName(RobloxStore.APPLICATION_CLASS, true, loader);
             Object application = type.getDeclaredConstructor().newInstance();
             // The guest application is attached to a guest context, so every
             // question it asks about its package, resources or data directory is
             // answered from the archive rather than from the wrapper.
-            android.content.res.Resources resources =
-                    new ArchiveResources(build, getBaseContext().getResources()).open();
-            GuestContext context = new GuestContext(
-                    getBaseContext(), build, resources, shadowPackageInfo(build));
+            GuestContext context = guestContext;
+            if (context == null) {
+                android.content.res.Resources resources =
+                        new ArchiveResources(build, getBaseContext().getResources()).open();
+                context = new GuestContext(
+                        getBaseContext(), build, resources, shadowPackageInfo(build));
+            }
             java.lang.reflect.Method attach = android.content.ContextWrapper.class
                     .getDeclaredMethod("attachBaseContext", android.content.Context.class);
             attach.setAccessible(true);
@@ -425,6 +519,11 @@ public final class WrapperApplication extends Application {
         } catch (Throwable t) {
             Throwable cause = t.getCause() == null ? t : t.getCause();
             Diag.set("guest application onCreate failed: " + cause);
+            // Required: the engine reads the process-wide statics this publishes
+            // (SharedPreferences, asset manager, local storage, base URL). Its
+            // absence fails every guest activity later, far from this cause.
+            throw new RobloxStore.Rejected(
+                    "The Roblox application failed to start: " + cause + " (see diagnostics)");
         }
     }
 

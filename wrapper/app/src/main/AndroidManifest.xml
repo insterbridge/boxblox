@@ -30,7 +30,7 @@
     <uses-permission android:name="android.permission.ACCESS_ADSERVICES_ATTRIBUTION" />
     <uses-permission android:name="android.permission.ACCESS_ADSERVICES_TOPICS" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -68,14 +68,32 @@
     -->
     <queries>
         <package android:name="com.roblox.client" />
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.android.vending" />
         <intent>
             <action android:name="android.content.pm.action.REQUEST_PERMISSIONS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="com.android.vending.billing.InAppBillingService.BIND" />
         </intent>
     </queries>
 
     <application
         android:name=".WrapperApplication"
         android:allowBackup="false"
+        android:appCategory="game"
+        android:enableOnBackInvokedCallback="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -163,13 +181,93 @@
             android:name="com.roblox.client.startup.MainGameActivity"
             tools:ignore="MissingClass"
             android:exported="false"
+            android:alwaysRetainTaskState="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode"
             android:launchMode="singleTask"
             android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Boxblox">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="roblox" />
         </activity>
+
+        <activity
+            android:name="com.roblox.client.ActivityNativeMain"
+            tools:ignore="MissingClass"
+            android:exported="false"
+            android:alwaysRetainTaskState="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.Boxblox" />
+
+        <activity
+            android:name="com.roblox.client.RobloxWebActivity"
+            tools:ignore="MissingClass"
+            android:exported="false"
+            android:configChanges="orientation|screenSize"
+            android:theme="@style/Theme.Boxblox" />
+
+        <activity
+            android:name="com.roblox.client.NotificationStreamActivity"
+            tools:ignore="MissingClass"
+            android:exported="false"
+            android:configChanges="orientation|screenSize"
+            android:theme="@style/Theme.Boxblox" />
+
+        <activity
+            android:name="com.roblox.client.captcha.ActivityFunCaptcha"
+            tools:ignore="MissingClass"
+            android:exported="false"
+            android:theme="@style/Theme.Boxblox" />
+
+        <activity
+            android:name="com.roblox.client.IncomingCallActivity"
+            tools:ignore="MissingClass"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:showOnLockScreen="true"
+            android:theme="@style/Theme.Boxblox" />
+
+        <activity
+            android:name="com.android.billingclient.api.ProxyBillingActivity"
+            tools:ignore="MissingClass"
+            android:exported="false"
+            android:configChanges="keyboard|keyboardHidden|screenLayout|screenSize|orientation"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
+            android:name="com.android.billingclient.api.ProxyBillingActivityV2"
+            tools:ignore="MissingClass"
+            android:exported="false"
+            android:configChanges="keyboard|keyboardHidden|screenLayout|screenSize|orientation"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
+            android:name="com.google.android.gms.common.api.GoogleApiActivity"
+            tools:ignore="MissingClass"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <service
+            android:name="androidx.work.impl.background.systemjob.SystemJobService"
+            tools:ignore="MissingClass"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:directBootAware="false"
+            android:exported="true" />
+
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            tools:ignore="MissingClass"
+            android:directBootAware="false"
+            android:exported="false" />
+
+        <service
+            android:name="com.roblox.client.realtime.RealtimeService"
+            tools:ignore="MissingClass"
+            android:exported="false" />
     </application>
 </manifest>

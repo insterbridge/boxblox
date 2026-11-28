@@ -7,15 +7,16 @@ It doesn’t patch, repackage, or redistribute Roblox. Archives are imported as 
 ## What it does
 
 - **Runs imported Roblox builds in-process.** Boxblox loads the archive’s classes and resources, hosts the guest activity through Android instrumentation/context shims, and maps the guest’s native engine from the unpacked build.
-- **Manages builds.** You can keep multiple imported builds, choose which one to launch, and remove ones you no longer need. Each build keeps its own unpacked data; app-level sign-in/data is shared separately.
+- **Manages builds.** You can keep multiple imported builds, choose which one to launch, and remove ones you no longer need. Each build keeps its own unpacked data; the signed-in account is shared separately.
 - **Session modes.** `Mobile` stays stock. `Desktop` and `Touch` present a more desktop-like session by answering the platform feature checks the client uses for identity, with additional desktop-identity adjustments where the client reads them. `Touch` keeps the touchscreen reported as present.
+- **Shared account, per-build data.** Sign-in state is carried between imported builds; other guest settings and game data stay per-build. Guest cache is written to Android's real cache directory, so it can be trimmed and is not counted as app data.
 - **Mouse support.** The wrapper works with the client’s own pointer-capture and input paths, following the engine’s intent where available. The native mouse enhancement is checked against a reference build at runtime; if the engine layout doesn’t match, it falls back instead of using bad offsets.
 - **Fast flag overrides.** The UI includes a few wrapper controls and a curated set of allowlisted Roblox flags. Enabled overrides are written for the selected build and passed to the guest’s preload path when available. Writing or preloading a flag doesn’t guarantee the client will honor it.
 - **Extras.** Optional server-location toast (from the guest’s join logs), an optional asset overlay from `files/overlay/` exposed through the Files app, and diagnostics in `files/diag.txt`.
 
 ## Compatibility
 
-- Native mouse hooks are written against reference build **2.745.1142** (`RobloxStore.HOOKED_VERSION`). Other builds can be imported, but launching a different version shows a warning and mouse support may be limited or unavailable.
+- Native mouse hooks support exact reference layouts for **2.748.1527** and the earlier **2.745.1142** build. `RobloxStore.HOOKED_VERSION` is 2.748.1527. Other builds can be imported, but a different version shows a warning and mouse support remains fingerprint-gated.
 - Passing Boxblox’s import checks means the archive set was accepted by the wrapper. It doesn’t guarantee the client will run correctly or that Roblox will accept it for sign-in or joining.
 - The current device workflow is **arm64-v8a**.
 - See [docs/apk-compatibility.md](docs/apk-compatibility.md) for import, update, rollback, and maintainer details.
