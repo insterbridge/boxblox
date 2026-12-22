@@ -16,12 +16,12 @@ It doesn’t patch, repackage, or redistribute Roblox. Archives are imported as 
 
 ## Compatibility
 
-- Native mouse hooks support exact reference layouts for **2.748.1527** and the earlier **2.745.1142** build. `RobloxStore.HOOKED_VERSION` is 2.748.1527. Other builds can be imported, but a different version shows a warning and mouse support remains fingerprint-gated.
+- Native mouse hooks support exact reference layouts for **2.750.2046**, **2.748.1527**, and the earlier **2.745.1142** build. `RobloxStore.HOOKED_VERSION` is 2.750.2046. Other builds can be imported, but a different version shows a warning and mouse support remains fingerprint-gated.
 - Passing Boxblox’s import checks means the archive set was accepted by the wrapper. It doesn’t guarantee the client will run correctly or that Roblox will accept it for sign-in or joining.
 - The current device workflow is **arm64-v8a**.
 - See [docs/apk-compatibility.md](docs/apk-compatibility.md) for import, update, rollback, and maintainer details.
 
-## Build
+## Build and releases
 
 ```bash
 cd wrapper
@@ -29,6 +29,10 @@ ANDROID_HOME=/path/to/Android/Sdk ./gradlew :app:assembleDebug
 ```
 
 You’ll need JDK 21, Android SDK platform 36, NDK 29.0.14206865, and CMake 3.22.1. The debug APK is written to `wrapper/app/build/outputs/apk/debug/app-debug.apk`.
+
+Boxblox versions follow a monthly scheme: `YYMM` (for example `2612`), with fixes in the same month suffixed `-2`, `-3`, and so on (`2612-2`, `2612-3`). Android requires a monotonically increasing integer `versionCode`; it is derived as `YYMM * 100 + fix` (`2612` → `261200`, `2612-2` → `261202`, `2612-3` → `261203`).
+
+Every push to `master`, plus a monthly scheduled run on the 1st (UTC), runs `.github/workflows/build-release.yml`: it tests, builds both the debug and signed release APKs, uploads both as workflow artifacts, and publishes both as assets on a GitHub release tagged `v<version>`. Same-month fixes can be dispatched manually with a `fix` suffix such as `2` or `3` (`2612-2`, `2612-3`). Release signing uses the repository secrets `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD`. Without those secrets, a local release build remains unsigned.
 
 Useful checks:
 

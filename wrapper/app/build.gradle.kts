@@ -1,6 +1,21 @@
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
 plugins {
     id("com.android.application")
 }
+
+val monthVersion = DateTimeFormatter.ofPattern("yyMM")
+    .withZone(ZoneOffset.UTC)
+    .format(Instant.now())
+val boxbloxVersionName = (project.findProperty("boxbloxVersionName") as String?)
+    ?: System.getenv("BOXBBLOX_VERSION_NAME")
+    ?: monthVersion
+val boxbloxVersionCode = ((project.findProperty("boxbloxVersionCode") as String?)
+    ?: System.getenv("BOXBBLOX_VERSION_CODE"))?.toInt()
+    ?: (monthVersion.toInt() * 100)
+val releaseKeystore = System.getenv("RELEASE_KEYSTORE_FILE")
 
 // Avoid dependencies shared with the guest (Kotlin, okhttp, AndroidX runtime).
 // apksig is the standalone Android build-tools verifier; desugaring uses the
@@ -13,13 +28,24 @@ android {
     // version is a build-environment pin rather than an engine-facing ABI.
     ndkVersion = "29.0.14206865"
 
+    signingConfigs {
+        if (!releaseKeystore.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     defaultConfig {
         applicationId = "app.boxblox"
         // Roblox's manifest declares minSdk 26; pointer capture is API 26+.
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = boxbloxVersionCode
+        versionName = boxbloxVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -47,6 +73,9 @@ android {
         }
         release {
             isMinifyEnabled = false
+            if (!releaseKeystore.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
