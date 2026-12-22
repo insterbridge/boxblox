@@ -77,7 +77,7 @@ final class RobloxStore {
      * agnostic, and refusing to run a newer build would be worse than running
      * it with one input feature unavailable.
      */
-    static final String HOOKED_VERSION = "2.748.1527";
+    static final String HOOKED_VERSION = "2.750.2046";
 
     /** Roblox's own {@code Application}, whose onCreate does process-wide setup. */
     static final String APPLICATION_CLASS = "com.roblox.client.RobloxApplication";

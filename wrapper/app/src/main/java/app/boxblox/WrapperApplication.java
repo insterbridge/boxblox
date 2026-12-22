@@ -353,8 +353,16 @@ public final class WrapperApplication extends Application {
      * process-lifecycle observers stay permanently in {@code INITIALIZED}.
      * Candidates are inspected without initialization and refused unless every
      * static field and method signature matches.
+     *
+     * <p>2.750 uses {@code androidx.lifecycle.u.a} plus the
+     * {@code ProcessLifecycleInitializer} and {@code f5.a} AppInitializer
+     * initializer-graph shape. Retained 2.748 builds keep the old
+     * {@code o}/{@code h0} shape.
      */
     private void initProcessLifecycle(ClassLoader loader) {
+        if (tryInitProcessLifecycleNew(loader)) {
+            return;
+        }
         try {
             Class<?> dispatcher = Class.forName("androidx.lifecycle.o", false, loader);
             java.lang.reflect.Field dInstance = dispatcher.getDeclaredField("a");
@@ -398,6 +406,82 @@ public final class WrapperApplication extends Application {
         } catch (Throwable t) {
             Throwable cause = t.getCause() == null ? t : t.getCause();
             Diag.set("lifecycle: ProcessLifecycleOwner init failed: " + cause);
+        }
+    }
+
+    /**
+     * 2.750 lifecycle startup: the archive's own ProcessLifecycleInitializer
+     * and f5.a AppInitializer graph, after verifying their exact contracts.
+     */
+    private boolean tryInitProcessLifecycleNew(ClassLoader loader) {
+        try {
+            Class<?> owner = Class.forName("androidx.lifecycle.ProcessLifecycleOwner", false, loader);
+            Class<?> initializer = Class.forName(
+                    "androidx.lifecycle.ProcessLifecycleInitializer", false, loader);
+            Class<?> appInitializer = Class.forName("f5.a", false, loader);
+            Class<?> ownerState = Class.forName("androidx.lifecycle.z", false, loader);
+            Class<?> atomicFlag = Class.forName("androidx.lifecycle.u", false, loader);
+
+            java.lang.reflect.Field singleton = owner.getDeclaredField("i");
+            java.lang.reflect.Field state = owner.getDeclaredField("f");
+            java.lang.reflect.Field handler = owner.getDeclaredField("e");
+            java.lang.reflect.Method create = initializer.getDeclaredMethod(
+                    "create", android.content.Context.class);
+            java.lang.reflect.Field appSingleton = appInitializer.getDeclaredField("d");
+            java.lang.reflect.Field pending = appInitializer.getDeclaredField("b");
+            java.lang.reflect.Method getInstance = appInitializer.getDeclaredMethod(
+                    "c", android.content.Context.class);
+            java.lang.reflect.Field flag = atomicFlag.getDeclaredField("a");
+
+            if (singleton.getType() != owner
+                    || !java.lang.reflect.Modifier.isStatic(singleton.getModifiers())
+                    || state.getType() != ownerState
+                    || handler.getType() != android.os.Handler.class
+                    || create.getReturnType() != Object.class
+                    || appSingleton.getType() != appInitializer
+                    || pending.getType() != java.util.HashSet.class
+                    || getInstance.getReturnType() != appInitializer
+                    || !java.lang.reflect.Modifier.isStatic(getInstance.getModifiers())
+                    || flag.getType() != java.util.concurrent.atomic.AtomicBoolean.class
+                    || !java.lang.reflect.Modifier.isStatic(flag.getModifiers())) {
+                Diag.set("lifecycle: 2.750 ProcessLifecycle contract mismatch");
+                return false;
+            }
+
+            Class.forName("androidx.lifecycle.ProcessLifecycleOwner", true, loader);
+            Class.forName("androidx.lifecycle.ProcessLifecycleInitializer", true, loader);
+            Class.forName("androidx.lifecycle.u", true, loader);
+            Class.forName("f5.a", true, loader);
+
+            // Seed the AppInitializer pending set with ProcessLifecycleInitializer
+            // exactly as InitializationProvider does from manifest metadata, then
+            // run the initializer's own create() with the host Application.
+            Object app = getInstance.invoke(null, this);
+            pending.setAccessible(true);
+            Object pendingSet = pending.get(app);
+            if (!(pendingSet instanceof java.util.Set<?>)) {
+                Diag.set("lifecycle: 2.750 AppInitializer pending set unavailable");
+                return true;
+            }
+            @SuppressWarnings("unchecked")
+            java.util.Set<Object> mutable = (java.util.Set<Object>) pendingSet;
+            mutable.add(initializer);
+            java.lang.reflect.Constructor<?> ctor = initializer.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            Object result = create.invoke(ctor.newInstance(), this);
+            if (result == null || !owner.isInstance(result)) {
+                Diag.set("lifecycle: 2.750 ProcessLifecycleInitializer returned "
+                        + (result == null ? "null" : result.getClass().getName()));
+                return true;
+            }
+            Diag.set("lifecycle: ProcessLifecycleOwner initialized on WrapperApplication (2.750)");
+            return true;
+        } catch (ClassNotFoundException | NoSuchFieldException | NoSuchMethodException e) {
+            return false;
+        } catch (Throwable t) {
+            Throwable cause = t.getCause() == null ? t : t.getCause();
+            Diag.set("lifecycle: 2.750 ProcessLifecycle init failed: " + cause);
+            return true;
         }
     }
 

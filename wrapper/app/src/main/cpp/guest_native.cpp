@@ -114,6 +114,22 @@ constexpr NativeProfile kNativeProfiles[] = {
                 0x1FB14F0, {0xA9BF7BFDu, 0x910003FDu, 0x52800021u, 0x94267930u},
                 0x50, 0x12F8, 0x90,
         },
+        {
+                "2.750.2046",
+                "ready (read-only; 2.750.2046)",
+                "ready (read-only; 2.750.2046; feature disabled)",
+                0x2078E18, {0x52800080u, 0x14000001u},
+                0x58F5724, 0xAA0003F3u,   // mov x19,x0
+                0x58F5728, 0x91014000u,   // add x0,x0,#0x50
+                0x58F572C, 0x971D9960u,   // bl lockEnterThunk
+                0x58F5730, 0xF949F668u,   // ldr x8,[x19,#0x13E8]
+                0x58F5734, 0x91014260u,   // add x0,x19,#0x50
+                0x58F5738, 0xB9409108u,   // ldr w8,[x8,#0x90]
+                0x58F5744, 0x971D9985u,   // bl lockExitThunk
+                0x205BCAC, {0xA9BF7BFDu, 0x910003FDu, 0x52800021u, 0x9425FA6Au},
+                0x205BD58, {0xA9BF7BFDu, 0x910003FDu, 0x52800021u, 0x9425FA81u},
+                0x50, 0x13E8, 0x90,
+        },
 };
 constexpr std::size_t kMaxEngineSegments = 12;
 
@@ -1162,6 +1178,14 @@ Java_app_boxblox_EngineBridge_installMouseLockHook(JNIEnv* env, jclass, jclass i
         g_mouse_state_result.store(label);
     }
     return JNI_TRUE;
+}
+
+JNIEXPORT jobject JNICALL
+Java_app_boxblox_EngineBridge_allocateInstance(JNIEnv* env, jclass, jclass type) {
+    if (type == nullptr) {
+        return nullptr;
+    }
+    return env->AllocObject(type);
 }
 
 }  // extern "C"

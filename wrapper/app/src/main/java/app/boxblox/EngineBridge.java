@@ -107,4 +107,12 @@ final class EngineBridge {
 
     /** Install the mouse-lock diagnostic sink, or clear it with {@code null}. */
     static native void setMouseLockTrace(MouseLockTrace trace);
+
+    /**
+     * Allocate an instance without running a constructor.
+     *
+     * <p>Used only for guest callback classes whose DEX declares no constructor
+     * and which Roblox itself constructs by invoking {@code Object.<init>}.
+     */
+    static native Object allocateInstance(Class<?> type);
 }

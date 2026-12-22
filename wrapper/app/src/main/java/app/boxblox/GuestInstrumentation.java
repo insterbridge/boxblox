@@ -303,12 +303,16 @@ final class GuestInstrumentation extends Instrumentation {
      * <p>The wrapper needs the class that exposes the User-Agent and tablet
      * decision as static state after the guest Application has initialized.
      * The obfuscated name changes between archives, so candidates are accepted
-     * only when every field and accessor has the exact expected shape:
-     * {@code String j; boolean k, l, m; String a1(); boolean r0(), s0(), t0()}.
-     * This is deliberately a fixed candidate list, not a scan of every class.
+     * only when every field and accessor has the exact expected shape. Current
+     * 2.750 archives use {@code String j; boolean k, l, m; boolean j(), l();
+     * void p(Context); String e(Context, String)}. Retained 2.748/older
+     * archives use {@code String j; boolean k, l, m; String a1(); boolean
+     * r0(), s0(), t0()}. This is deliberately a fixed candidate list, not a
+     * scan of every class.
      */
     private static final String[] ENGINE_CONFIG_CANDIDATES = {
-            "bh.b1", // Current archive.
+            "og.k0", // Current archive (2.750).
+            "bh.b1", // Retained 2.748 archive.
             "sg.a1", // Retained older archive.
     };
 
@@ -531,14 +535,23 @@ final class GuestInstrumentation extends Instrumentation {
 
     private static boolean matchesEngineConfig(Class<?> candidate) {
         try {
-            return staticField(candidate, "j", String.class)
+            boolean common = staticField(candidate, "j", String.class)
                     && staticField(candidate, "k", boolean.class)
                     && staticField(candidate, "l", boolean.class)
-                    && staticField(candidate, "m", boolean.class)
-                    && staticAccessor(candidate, "a1", String.class)
+                    && staticField(candidate, "m", boolean.class);
+            if (!common) {
+                return false;
+            }
+            boolean oldShape = staticAccessor(candidate, "a1", String.class)
                     && staticAccessor(candidate, "r0", boolean.class)
                     && staticAccessor(candidate, "s0", boolean.class)
                     && staticAccessor(candidate, "t0", boolean.class);
+            boolean newShape = staticAccessor(candidate, "j", boolean.class)
+                    && staticAccessor(candidate, "l", boolean.class)
+                    && staticAccessor(candidate, "p", void.class, android.content.Context.class)
+                    && staticAccessor(candidate, "e", String.class,
+                            android.content.Context.class, String.class);
+            return oldShape || newShape;
         } catch (Throwable t) {
             return false;
         }
@@ -554,6 +567,13 @@ final class GuestInstrumentation extends Instrumentation {
     private static boolean staticAccessor(Class<?> type, String name, Class<?> returnType)
             throws NoSuchMethodException {
         java.lang.reflect.Method method = type.getDeclaredMethod(name);
+        return method.getReturnType() == returnType
+                && java.lang.reflect.Modifier.isStatic(method.getModifiers());
+    }
+
+    private static boolean staticAccessor(Class<?> type, String name, Class<?> returnType,
+                                          Class<?>... parameterTypes) throws NoSuchMethodException {
+        java.lang.reflect.Method method = type.getDeclaredMethod(name, parameterTypes);
         return method.getReturnType() == returnType
                 && java.lang.reflect.Modifier.isStatic(method.getModifiers());
     }

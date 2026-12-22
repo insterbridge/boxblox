@@ -33,7 +33,7 @@ final class GuestLifecycle {
         if (!jniInstalled) {
             try {
                 Class<?> type = Class.forName(CALLBACKS_CLASS, true, loader);
-                Object callbacks = type.getDeclaredConstructor().newInstance();
+                Object callbacks = instantiate(type);
                 Application.ActivityLifecycleCallbacks bridge =
                         (Application.ActivityLifecycleCallbacks) callbacks;
                 host.registerActivityLifecycleCallbacks(new GuestOnly(bridge, wrapperPrefix));
@@ -61,6 +61,28 @@ final class GuestLifecycle {
                 Throwable cause = t.getCause() == null ? t : t.getCause();
                 Diag.set("lifecycle: could not register PlatformSystemDialogHandler: " + cause);
             }
+        }
+    }
+
+    /**
+     * Construct a guest lifecycle bridge, tolerating a constructor-less DEX class.
+     *
+     * <p>The 2.750 callback class declares no {@code <init>}; Roblox itself
+     * constructs it by calling {@code Object.<init>} directly. JNI's
+     * {@code AllocObject} produces the same zeroed instance without requiring a
+     * DEX constructor. A constructor is still preferred when one exists.
+     */
+    private static Object instantiate(Class<?> type) throws Exception {
+        try {
+            java.lang.reflect.Constructor<?> ctor = type.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            return ctor.newInstance();
+        } catch (NoSuchMethodException noConstructor) {
+            Object instance = EngineBridge.allocateInstance(type);
+            if (instance == null) {
+                throw noConstructor;
+            }
+            return instance;
         }
     }
 
