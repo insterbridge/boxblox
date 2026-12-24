@@ -635,7 +635,33 @@ public final class WrapperApplication extends Application {
      */
     @Override
     public Resources getResources() {
+        if (archiveResources != null && isWebViewResourcesCall()) {
+            return super.getResources();
+        }
         return archiveResources != null ? archiveResources : super.getResources();
+    }
+
+    /**
+     * WebView resolves its provider package ID from the embedding resources'
+     * AssetManager. The wrapper's Application resources are the Roblox archive,
+     * which does not contain the WebView package; WebViewFactory adds the
+     * WebView APK as a shared library to the host AssetManager, so hand it the
+     * host Resources during WebView initialization only.
+     */
+    private static boolean isWebViewResourcesCall() {
+        StackTraceElement[] frames = Thread.currentThread().getStackTrace();
+        // WebView's resource lookup is within a few frames of the call; avoid
+        // walking the full stack for every normal resource access.
+        int limit = Math.min(frames.length, 24);
+        for (int i = 0; i < limit; i++) {
+            String name = frames[i].getClassName();
+            if (name.startsWith("android.webkit.")
+                    || name.startsWith("com.android.webview.")
+                    || name.contains("WebViewChromium")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
