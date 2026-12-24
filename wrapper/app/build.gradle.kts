@@ -106,15 +106,6 @@ dependencies {
     // needs. Bundling a second AppCompat in the wrapper only produced duplicate
     // Kotlin/okhttp/AndroidX classes that shadowed the archive's and broke it
     // (measured: NoSuchMethodError in kotlin.text.StringsKt from okhttp3).
-    // AppCompat resources only, no runtime: the guest activity's theme descends
-    // from Theme.AppCompat, and AppCompat (inside the archive) validates it from
-    // GameActivity.onCreate. The archive supplies the classes; this supplies the
-    // style/attr resources so the platform can resolve the theme at attach.
-    implementation("androidx.appcompat:appcompat:1.7.0") {
-        isTransitive = false
-        exclude(group = "org.jetbrains.kotlin")
-        exclude(group = "androidx.startup")
-    }
     testImplementation("junit:junit:4.13.2")
     // Exercise the real JSON payload, not android.jar's no-op unit-test stubs.
     testImplementation("org.json:json:20240303")
